@@ -27,6 +27,8 @@ pub enum Action {
     Confirm,
     /// Dismiss what is open.
     Cancel,
+    /// Read the repository again.
+    Reload,
     /// Open, close or flip the folder under the cursor of the Explorer.
     OpenFolder,
     CloseFolder,
@@ -39,6 +41,9 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('c') if control => Some(Action::Quit),
         KeyCode::Char('d') if control => Some(Action::PageDown),
         KeyCode::Char('u') if control => Some(Action::PageUp),
+        // Plain `r` is kept for the Commands menu.
+        KeyCode::Char('r') if control => Some(Action::Reload),
+        KeyCode::F(5) => Some(Action::Reload),
         KeyCode::Char('q') => Some(Action::Quit),
         KeyCode::Char('o') => Some(Action::OpenProjects),
         KeyCode::Enter => Some(Action::Confirm),
@@ -165,6 +170,13 @@ mod tests {
         for (code, action) in cases {
             assert_eq!(press(code), Some(action), "{code:?}");
         }
+    }
+
+    #[test]
+    fn ctrl_r_and_f5_reload_and_plain_r_stays_free_for_the_commands_menu() {
+        assert_eq!(control('r'), Some(Action::Reload));
+        assert_eq!(press(KeyCode::F(5)), Some(Action::Reload));
+        assert_eq!(press(KeyCode::Char('r')), None);
     }
 
     #[test]

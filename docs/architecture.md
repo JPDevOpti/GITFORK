@@ -29,7 +29,7 @@ repository and hands it to the interface as a `Repository`, together with a
 
 | File | Role |
 |------|------|
-| `adapters/tui/app.rs` | Holds state; `update` changes it and `refresh` loads the selected commit |
+| `adapters/tui/app.rs` | Holds state; `update` and `mouse` change it, `refresh` loads the selected commit and `tick` reloads a repository that changed |
 | `adapters/tui/cursor.rs` | Cursor row and scroll of the panels that list rows |
 | `adapters/tui/details.rs` | Files and project tree of the selected commit |
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action` |
@@ -41,8 +41,13 @@ repository and hands it to the interface as a `Repository`, together with a
 A key press flows one way: `keymap::action_for` → `App::update` → `App::render`.
 The mouse goes through `App::mouse`, which finds what is under the pointer
 with `layout::Regions` and `panels::rows_area`, the same rectangles the panels
-draw in. The repository is read once into `app::Snapshot` at start; panels
-never touch it.
+draw in.
+
+The repository is read into `app::Snapshot`, the single source of what is
+shown; panels never touch the repository. A reload replaces the snapshot
+whole. `App::tick` is called with the current time whenever no input is
+waiting, and reloads when `has_changed` finds the repository different from
+the snapshot.
 
 ## Decisions
 

@@ -20,13 +20,15 @@ const HASH_WIDTH: usize = 7;
 
 /// What the graph needs to know besides the repository itself.
 #[derive(Debug, Clone, Copy)]
-pub struct View {
+pub struct View<'a> {
     pub selected: usize,
     /// Index of the first commit drawn.
     pub scroll: usize,
     pub now: i64,
     /// True when the repository has more commits than were loaded.
     pub truncated: bool,
+    /// Why the repository could not be read again, shown on the bottom line.
+    pub notice: Option<&'a str>,
 }
 
 /// How many commits fit in a graph panel of this size.
@@ -41,7 +43,7 @@ pub fn render(
     area: Rect,
     focused: bool,
     snapshot: &Snapshot,
-    view: View,
+    view: View<'_>,
     theme: &Theme,
 ) {
     let block = bordered(Panel::Graph.title(), focused, theme);
@@ -94,14 +96,17 @@ pub fn render(
     );
 
     let position = format!("{} of {}", view.selected + 1, snapshot.commits.len());
-    let note = if view.truncated {
-        format!("newest {} commits loaded", snapshot.commits.len())
-    } else {
-        String::new()
+    let note = match view.notice {
+        Some(notice) => Span::styled(format!("{notice} "), Style::new().fg(theme.deleted)),
+        None if view.truncated => Span::styled(
+            format!("newest {} commits loaded ", snapshot.commits.len()),
+            dim,
+        ),
+        None => Span::raw(""),
     };
     let footer = spread(
         vec![Span::styled(format!(" {position}"), dim)],
-        vec![Span::styled(format!("{note} "), dim)],
+        vec![note],
         width,
     );
     frame.render_widget(footer, line_at(inner.height - 1));

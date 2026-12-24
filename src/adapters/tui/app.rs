@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
     self, Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
@@ -26,6 +26,10 @@ use crate::domain::Hash;
 /// Commits loaded at start. Older history is left out until it can be
 /// loaded on demand.
 pub const COMMIT_LIMIT: usize = 5000;
+
+/// How often the repository is checked for changes while nothing else
+/// happens.
+pub const IDLE_CHECK: Duration = Duration::from_secs(2);
 
 /// Rows one notch of the mouse wheel moves.
 const WHEEL_STEP: isize = 3;
@@ -67,11 +71,19 @@ pub struct App<W: Workspace> {
     workspace: W,
     repository: W::Repository,
     snapshot: Snapshot,
+    /// Commits asked of the repository for `snapshot`.
+    limit: usize,
     /// Worked out once per snapshot: it walks the history of the checked-out
     /// commit.
     versions: Versions,
     /// Seconds since the Unix epoch, used to show how old commits are.
     now: i64,
+    /// The first `tick` and what `now` was then; `now` advances from there.
+    clock: Option<(Instant, i64)>,
+    /// When the repository was last checked for changes.
+    checked_at: Option<Instant>,
+    /// Why the last reload failed. What was shown before it stays on screen.
+    notice: Option<String>,
     selected: usize,
     scroll: usize,
     /// Commits the graph showed the last time it was drawn; one page.
@@ -110,7 +122,11 @@ impl<W: Workspace> App<W> {
             selected: checked_out(&snapshot),
             versions: snapshot.versions(),
             snapshot,
+            limit: COMMIT_LIMIT,
             now,
+            clock: None,
+            checked_at: None,
+            notice: None,
             scroll: 0,
             page: 1,
             details: None,
@@ -176,6 +192,7 @@ impl<W: Workspace> App<W> {
             Action::Resize(change) => self.sizes.resize(self.focus, change, self.screen),
             Action::OpenProjects => self.open_picker(),
             Action::Confirm => self.activate(),
+            Action::Reload => self.reload(),
             Action::OpenFolder => self.set_folder(Some(true)),
             Action::CloseFolder => self.set_folder(Some(false)),
             Action::ToggleFolder => self.set_folder(None),
@@ -340,6 +357,7 @@ impl<W: Workspace> App<W> {
             | Action::FocusNext
             | Action::FocusPrevious
             | Action::Resize(_)
+            | Action::Reload
             | Action::OpenFolder
             | Action::CloseFolder
             | Action::ToggleFolder => {}
@@ -363,6 +381,8 @@ impl<W: Workspace> App<W> {
                 self.repository = repository;
                 self.versions = snapshot.versions();
                 self.snapshot = snapshot;
+                self.limit = COMMIT_LIMIT;
+                self.notice = None;
                 self.scroll = 0;
                 self.details = None;
                 self.tree.clear();
@@ -519,6 +539,84 @@ impl<W: Workspace> App<W> {
         }
     }
 
+    /// Called with the current time whenever no input is waiting. It moves
+    /// the clock commit ages are measured against and, every `IDLE_CHECK`,
+    /// reads the repository again if it no longer matches what is shown.
+    pub fn tick(&mut self, now: Instant) {
+        let (started, then) = *self.clock.get_or_insert((now, self.now));
+        self.now = then + now.saturating_duration_since(started).as_secs() as i64;
+
+        let checked_recently = self
+            .checked_at
+            .is_some_and(|at| now.saturating_duration_since(at) < IDLE_CHECK);
+        if checked_recently {
+            return;
+        }
+        self.checked_at = Some(now);
+        if self.has_changed() {
+            self.reload();
+        }
+    }
+
+    /// True when the repository no longer matches what is shown. Whatever
+    /// should bring a reload on its own is one more condition here.
+    fn has_changed(&self) -> bool {
+        let differs = || -> Result<bool, RepositoryError> {
+            Ok(self.repository.head_commit()? != self.snapshot.head
+                || self.repository.branches()? != self.snapshot.branches
+                || self.repository.tags()? != self.snapshot.tags)
+        };
+        // A repository that cannot be read right now, in the middle of a
+        // rebase for one, is asked again on the next check.
+        differs().unwrap_or(false)
+    }
+
+    /// Reads the repository again. If that fails, what was shown stays and
+    /// the reason is noted on the bottom line of the graph.
+    fn reload(&mut self) {
+        match Snapshot::load(&self.repository, self.limit) {
+            Ok(snapshot) => {
+                self.notice = None;
+                self.replace_snapshot(snapshot);
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// Shows `snapshot`, a newer reading of the same repository. The selected
+    /// commit is kept by hash; when it is gone the checked-out one is
+    /// selected.
+    fn replace_snapshot(&mut self, snapshot: Snapshot) {
+        let selected = self.snapshot.commits.get(self.selected);
+        let kept = selected.and_then(|commit| snapshot.index_of(&commit.hash));
+        let branch = match branches::rows(&self.snapshot).get(self.cursors.branches.row) {
+            Some(branches::Row::Branch(branch)) => Some((branch.name.clone(), branch.kind)),
+            _ => None,
+        };
+
+        self.selected = kept.unwrap_or_else(|| checked_out(&snapshot));
+        self.versions = snapshot.versions();
+        self.snapshot = snapshot;
+        // A commit never changes, so the details of one that is still
+        // selected only need its new position.
+        match (&mut self.details, kept) {
+            (Some(details), Some(position)) => details.commit = position,
+            _ => self.details = None,
+        }
+
+        let rows = branches::rows(&self.snapshot);
+        let same_branch = branch.and_then(|(name, kind)| {
+            rows.iter().position(
+                |row| matches!(row, branches::Row::Branch(b) if b.name == name && b.kind == kind),
+            )
+        });
+        match same_branch {
+            Some(row) => self.cursors.branches.row = row,
+            None => self.keep_cursor_on_a_branch(true),
+        }
+        self.refresh();
+    }
+
     /// Lists the tree of the loaded details again, for the room the Explorer
     /// has, and keeps the cursor on the entry it was on.
     fn sync_tree(&mut self) {
@@ -567,19 +665,24 @@ impl<W: Workspace> App<W> {
         while self.running {
             terminal.draw(|frame| self.render(frame))?;
 
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if let Some(action) = keymap::action_for(&key) {
-                        self.update(action);
+            // Wait for input, but no longer than until the next check of the
+            // repository.
+            if event::poll(IDLE_CHECK)? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        if let Some(action) = keymap::action_for(&key) {
+                            self.update(action);
+                        }
                     }
+                    Event::Mouse(mouse) => self.mouse(mouse),
+                    _ => {}
                 }
-                Event::Mouse(mouse) => self.mouse(mouse),
-                _ => {}
             }
             // While a key is held down more presses are already waiting;
             // details are loaded once the selection settles.
             if !event::poll(Duration::ZERO)? {
                 self.refresh();
+                self.tick(Instant::now());
             }
         }
         Ok(())
@@ -621,7 +724,8 @@ impl<W: Workspace> App<W> {
             selected: self.selected,
             scroll: self.scroll,
             now: self.now,
-            truncated: snapshot.commits.len() >= COMMIT_LIMIT,
+            truncated: snapshot.commits.len() >= self.limit,
+            notice: self.notice.as_deref(),
         };
 
         panels::topbar::render(frame, regions.top_bar, root, snapshot.last_push(), &theme);
@@ -704,11 +808,13 @@ mod tests {
     use crate::app::testing::{
         FakeRepository, FakeWorkspace, commit, hash, local, sample_repository, tag,
     };
-    use crate::domain::{ChangeKind, FileChange};
+    use crate::domain::{Branch, ChangeKind, Commit, FileChange, Tag};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Position;
+    use std::cell::Cell;
     use std::path::PathBuf;
+    use std::rc::Rc;
 
     /// Two hours after the newest commit of the sample repository.
     const NOW: i64 = 500 + 2 * 60 * 60;
@@ -759,17 +865,98 @@ mod tests {
         }
     }
 
+    /// A machine whose only repository stops answering while `broken` is set.
+    #[derive(Clone, Default)]
+    struct Unreliable {
+        broken: Rc<Cell<bool>>,
+    }
+
+    struct UnreliableRepository {
+        inner: FakeRepository,
+        broken: Rc<Cell<bool>>,
+    }
+
+    impl Unreliable {
+        fn repository(&self) -> UnreliableRepository {
+            UnreliableRepository {
+                inner: repository(),
+                broken: Rc::clone(&self.broken),
+            }
+        }
+    }
+
+    impl UnreliableRepository {
+        fn read<T>(
+            &self,
+            read: impl FnOnce(&FakeRepository) -> Result<T, RepositoryError>,
+        ) -> Result<T, RepositoryError> {
+            if self.broken.get() {
+                return Err(RepositoryError::new(
+                    "could not read",
+                    std::io::Error::other("disk gone"),
+                ));
+            }
+            read(&self.inner)
+        }
+    }
+
+    impl Repository for UnreliableRepository {
+        fn root(&self) -> &std::path::Path {
+            self.inner.root()
+        }
+
+        fn head_commit(&self) -> Result<Option<Hash>, RepositoryError> {
+            self.read(Repository::head_commit)
+        }
+
+        fn commits(&self, limit: usize) -> Result<Vec<Commit>, RepositoryError> {
+            self.read(|inner| inner.commits(limit))
+        }
+
+        fn branches(&self) -> Result<Vec<Branch>, RepositoryError> {
+            self.read(Repository::branches)
+        }
+
+        fn tags(&self) -> Result<Vec<Tag>, RepositoryError> {
+            self.read(Repository::tags)
+        }
+
+        fn changes(&self, commit: &Commit) -> Result<Vec<FileChange>, RepositoryError> {
+            self.read(|inner| inner.changes(commit))
+        }
+
+        fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError> {
+            self.read(|inner| inner.files(commit))
+        }
+    }
+
+    impl Workspace for Unreliable {
+        type Repository = UnreliableRepository;
+
+        fn projects(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+
+        fn open(&self, _path: &std::path::Path) -> Result<UnreliableRepository, RepositoryError> {
+            Ok(self.repository())
+        }
+    }
+
     fn left_click(app: &mut App<FakeWorkspace>, column: u16, row: u16) {
         app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
     }
 
-    fn draw_sized(app: &mut App<FakeWorkspace>, width: u16, height: u16) -> Terminal<TestBackend> {
+    fn draw_sized<W: Workspace>(
+        app: &mut App<W>,
+        width: u16,
+        height: u16,
+    ) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
         terminal
     }
 
-    fn draw(app: &mut App<FakeWorkspace>) -> Terminal<TestBackend> {
+    fn draw<W: Workspace>(app: &mut App<W>) -> Terminal<TestBackend> {
         draw_sized(app, 140, 40)
     }
 
@@ -1580,6 +1767,185 @@ mod tests {
         assert_shown(&terminal, "│ └ f49.rs");
         assert_shown(&terminal, "└ 2 unchanged files");
         assert_hidden(&terminal, "b.rs");
+    }
+
+    /// A commit made from another terminal on top of the checked-out one.
+    fn commit_elsewhere(repository: &mut FakeRepository) {
+        repository
+            .commits
+            .insert(0, commit("d3", &["d2"], "mar", 600));
+        repository.head = Some(hash("d3"));
+        repository.branches[0] = local("develop", "d3", true);
+    }
+
+    #[test]
+    fn reload_shows_what_changed_and_keeps_the_selected_commit_by_hash() {
+        let mut app = app();
+        app.update(Action::SelectNext);
+        app.update(Action::SelectNext);
+        commit_elsewhere(&mut app.repository);
+        assert_hidden(&draw(&mut app), "commit d3");
+
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, "commit d3");
+        assert_shown(&terminal, "commit  d3 · ");
+        assert_shown(&terminal, "+3 since v0.2.0");
+        assert!(is_highlighted(&terminal, "commit m2"));
+        assert_shown(&terminal, "4 of 6");
+        assert_shown(&terminal, "[4] Files changed · m2");
+    }
+
+    #[test]
+    fn reload_selects_the_checked_out_commit_when_the_selected_one_is_gone() {
+        let mut app = app();
+        assert_eq!(app.selected(), 0);
+        // `develop` was reset to `d1` and `main` checked out: `d2` is gone.
+        app.repository.commits.remove(0);
+        app.repository.head = Some(hash("m2"));
+        app.repository.branches[0] = local("develop", "d1", false);
+        app.repository.branches[1] = local("main", "m2", true);
+
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+
+        assert_hidden(&terminal, "commit d2");
+        assert!(is_highlighted_in(
+            &terminal,
+            app.regions().graph,
+            "commit m2"
+        ));
+        assert_shown(&terminal, "2 of 4");
+        assert_shown(&terminal, "branch  main");
+    }
+
+    #[test]
+    fn reload_keeps_the_cursors_of_what_is_still_there() {
+        let mut app = app_of(many_files());
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::SelectLast);
+        app.update(Action::Focus(Panel::Branches));
+        app.update(Action::SelectLast);
+        // A new branch moves the rows below it one down.
+        app.repository
+            .branches
+            .insert(0, local("another", "m1", false));
+
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "● another");
+        assert!(is_highlighted(&terminal, "● origin/main"));
+
+        app.update(Action::Focus(Panel::Files));
+        assert!(is_highlighted(&draw(&mut app), "A file-59.txt"));
+    }
+
+    #[test]
+    fn idle_check_reloads_when_head_the_branches_or_the_tags_changed() {
+        type Change = fn(&mut FakeRepository);
+        let changes: [(Change, &str); 3] = [
+            (|r| r.head = Some(hash("m1")), "commit  m1 · "),
+            (
+                |r| r.branches.push(local("feature", "m1", false)),
+                "● feature",
+            ),
+            (|r| r.tags.push(tag("v0.3.0", "d1")), "v0.3.0"),
+        ];
+
+        for (change, shown) in changes {
+            let mut app = app();
+            let start = Instant::now();
+            app.tick(start);
+            change(&mut app.repository);
+
+            app.tick(start + Duration::from_secs(1));
+            assert_hidden(&draw(&mut app), shown);
+
+            app.tick(start + IDLE_CHECK);
+            assert_shown(&draw(&mut app), shown);
+        }
+    }
+
+    #[test]
+    fn idle_check_reloads_nothing_while_head_the_branches_and_the_tags_stay() {
+        let mut app = app();
+        let start = Instant::now();
+        // Not reachable from any branch or tag: nothing the check looks at.
+        app.repository
+            .commits
+            .insert(0, commit("loose", &[], "jp", 700));
+
+        app.tick(start);
+        app.tick(start + IDLE_CHECK);
+        assert_hidden(&draw(&mut app), "commit loose");
+
+        app.update(Action::Reload);
+        assert_shown(&draw(&mut app), "commit loose");
+    }
+
+    #[test]
+    fn idle_check_starts_counting_again_after_each_check() {
+        let mut app = app();
+        let start = Instant::now();
+        app.tick(start);
+        app.tick(start + IDLE_CHECK);
+        commit_elsewhere(&mut app.repository);
+
+        app.tick(start + IDLE_CHECK + Duration::from_secs(1));
+        assert_hidden(&draw(&mut app), "commit d3");
+
+        app.tick(start + IDLE_CHECK * 2);
+        assert_shown(&draw(&mut app), "commit d3");
+    }
+
+    #[test]
+    fn ages_follow_the_clock_while_the_app_stays_open() {
+        let mut app = app();
+        let start = Instant::now();
+        app.tick(start);
+        assert_shown(&draw(&mut app), "commit  d2 · 2h · jp");
+
+        app.tick(start + Duration::from_secs(3 * 60 * 60));
+
+        assert_shown(&draw(&mut app), "commit  d2 · 5h · jp");
+    }
+
+    #[test]
+    fn reload_that_fails_keeps_what_is_shown_and_says_why() {
+        let workspace = Unreliable::default();
+        let mut app = App::new(workspace.clone(), workspace.repository(), NOW).unwrap();
+        app.update(Action::SelectNext);
+        let start = Instant::now();
+
+        workspace.broken.set(true);
+        app.tick(start);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "commit d2");
+        assert_hidden(&terminal, "disk gone");
+
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "could not read: disk gone");
+        assert!(is_highlighted(&terminal, "commit d1"));
+
+        workspace.broken.set(false);
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "disk gone");
+        assert!(is_highlighted(&terminal, "commit d1"));
+    }
+
+    #[test]
+    fn reload_key_does_nothing_behind_the_list_of_projects() {
+        let mut app = app();
+        commit_elsewhere(&mut app.repository);
+        app.update(Action::OpenProjects);
+
+        app.update(Action::Reload);
+        app.update(Action::Cancel);
+
+        assert_hidden(&draw(&mut app), "commit d3");
     }
 
     #[test]

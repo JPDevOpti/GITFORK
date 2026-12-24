@@ -22,6 +22,7 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `5` | Focus Explorer |
 | `>` / `<` | Make the focused panel wider / narrower |
 | `+` / `-` | Make the focused panel taller / shorter |
+| `Ctrl+R`, `F5` | Read the repository again |
 | `o` | Open the list of projects |
 | `Tab` | Focus the next panel |
 | `Shift+Tab` | Focus the previous panel |
@@ -45,6 +46,17 @@ Branches the cursor steps over the `LOCAL` and `REMOTE` headings.
 `Enter` on a branch or a version selects its commit in the graph, when that
 commit is among the loaded ones. On the first row of Versions it selects the
 checked-out commit. On a file it does nothing yet.
+
+## Reloading
+
+gitfork also reloads by itself: while no key or mouse input is waiting it
+checks the repository every 2 seconds, and reads it again when the checked-out
+commit, the branches or the tags differ from what is shown. A commit made
+from another terminal shows up without pressing anything.
+
+A reload keeps the selected commit. If that commit no longer exists, the
+checked-out one is selected. If the repository cannot be read, what was shown
+stays and the bottom line of the graph says why.
 
 ## Explorer folders
 
