@@ -1,7 +1,9 @@
 //! Finds the git projects under a set of directories.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::GitRepository;
 use crate::app::ports::{RepositoryError, Workspace};
@@ -45,6 +47,8 @@ impl Workspace for GitWorkspace {
         }
         found.sort();
         found.dedup();
+        // Newest first; the path order above settles ties.
+        found.sort_by_cached_key(|project| Reverse(modified(project)));
         found
     }
 
@@ -52,6 +56,19 @@ impl Workspace for GitWorkspace {
         GitRepository::open(path)
             .map_err(|error| RepositoryError::new("could not open project", error))
     }
+}
+
+/// When `project` was last worked on: the newest change among its folder and
+/// the files git rewrites on a commit, a checkout or staging. Fetching is
+/// left out, since tools do it in the background.
+fn modified(project: &Path) -> SystemTime {
+    const GIT_ACTIVITY: [&str; 3] = [".git/HEAD", ".git/index", ".git/logs/HEAD"];
+
+    std::iter::once(project.to_path_buf())
+        .chain(GIT_ACTIVITY.iter().map(|file| project.join(file)))
+        .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
+        .max()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// Adds the projects at or below `directory`. A project is not searched for
@@ -87,6 +104,7 @@ mod tests {
     use super::*;
     use crate::adapters::git::testing::TestRepo;
     use crate::app::ports::Repository;
+    use std::time::{Duration, SystemTime};
 
     /// Creates `path` under `root` and turns it into a git repository.
     fn project(root: &Path, path: &str) -> PathBuf {
@@ -100,14 +118,62 @@ mod tests {
         GitWorkspace::new(vec![root.to_path_buf()])
     }
 
+    /// Sets when `path` was last modified, in seconds since the Unix epoch.
+    fn set_modified(path: &Path, seconds: u64) {
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        fs::File::open(path).unwrap().set_modified(time).unwrap();
+    }
+
+    /// A project whose folder and git activity all date from `seconds`.
+    fn project_modified_at(root: &Path, path: &str, seconds: u64) -> PathBuf {
+        let directory = project(root, path);
+        set_modified(&directory.join(".git/HEAD"), seconds);
+        set_modified(&directory, seconds);
+        directory
+    }
+
+    /// The projects found, in path order, for tests that are not about order.
+    fn found(root: &Path) -> Vec<PathBuf> {
+        let mut projects = workspace(root).projects();
+        projects.sort();
+        projects
+    }
+
     #[test]
-    fn projects_are_the_git_repositories_under_the_root_sorted_by_path() {
+    fn projects_are_listed_most_recently_modified_first() {
         let root = tempfile::tempdir().unwrap();
-        let work = project(root.path(), "Work/PATHSYS");
-        let personal = project(root.path(), "Projects/gitfork");
+        let oldest = project_modified_at(root.path(), "Work/alpha", 1_000);
+        let newest = project_modified_at(root.path(), "Work/beta", 3_000);
+        let middle = project_modified_at(root.path(), "Projects/gamma", 2_000);
         fs::create_dir_all(root.path().join("Documents/notes")).unwrap();
 
-        assert_eq!(workspace(root.path()).projects(), [personal, work]);
+        assert_eq!(workspace(root.path()).projects(), [newest, middle, oldest]);
+    }
+
+    #[test]
+    fn git_activity_counts_as_a_modification_of_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let committed = project_modified_at(root.path(), "z-committed", 1_000);
+        let staged = project_modified_at(root.path(), "m-staged", 1_000);
+        let untouched = project_modified_at(root.path(), "a-untouched", 2_000);
+        // A commit or a checkout rewrites HEAD; staging rewrites the index.
+        set_modified(&committed.join(".git/HEAD"), 4_000);
+        fs::write(staged.join(".git/index"), "").unwrap();
+        set_modified(&staged.join(".git/index"), 3_000);
+
+        assert_eq!(
+            workspace(root.path()).projects(),
+            [committed, staged, untouched]
+        );
+    }
+
+    #[test]
+    fn projects_modified_at_the_same_time_are_listed_by_path() {
+        let root = tempfile::tempdir().unwrap();
+        let second = project_modified_at(root.path(), "b", 1_000);
+        let first = project_modified_at(root.path(), "a", 1_000);
+
+        assert_eq!(workspace(root.path()).projects(), [first, second]);
     }
 
     #[test]
@@ -117,7 +183,7 @@ mod tests {
         fs::create_dir_all(&worktree).unwrap();
         fs::write(worktree.join(".git"), "gitdir: /somewhere/else\n").unwrap();
 
-        assert_eq!(workspace(root.path()).projects(), [worktree]);
+        assert_eq!(found(root.path()), [worktree]);
     }
 
     #[test]
@@ -128,7 +194,7 @@ mod tests {
         project(root.path(), "site/node_modules/library");
         project(root.path(), "crate/target/package");
 
-        assert_eq!(workspace(root.path()).projects(), [kept]);
+        assert_eq!(found(root.path()), [kept]);
     }
 
     #[test]
@@ -137,7 +203,7 @@ mod tests {
         let outer = project(root.path(), "outer");
         project(root.path(), "outer/libs/inner");
 
-        assert_eq!(workspace(root.path()).projects(), [outer]);
+        assert_eq!(found(root.path()), [outer]);
     }
 
     #[test]
@@ -146,7 +212,7 @@ mod tests {
         let at_limit = project(root.path(), "a/b/c/at-limit");
         project(root.path(), "a/b/c/d/too-deep");
 
-        assert_eq!(workspace(root.path()).projects(), [at_limit]);
+        assert_eq!(found(root.path()), [at_limit]);
     }
 
     #[test]
@@ -155,7 +221,7 @@ mod tests {
         let home = project(root.path(), "");
         let inside = project(root.path(), "Projects/app");
 
-        assert_eq!(workspace(root.path()).projects(), [home, inside]);
+        assert_eq!(found(root.path()), [home, inside]);
     }
 
     #[test]

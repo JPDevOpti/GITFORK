@@ -41,7 +41,7 @@ pub trait Repository {
 pub trait Workspace {
     type Repository: Repository;
 
-    /// Root of every git project found, sorted by path.
+    /// Root of every git project found, most recently modified first.
     fn projects(&self) -> Vec<PathBuf>;
 
     fn open(&self, path: &Path) -> Result<Self::Repository, RepositoryError>;

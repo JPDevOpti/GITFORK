@@ -34,7 +34,8 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 ## List of projects
 
 Lists the git repositories found under the home directory, up to four folders
-deep. Hidden folders and dependency folders such as `node_modules` and
+deep, most recently modified first. A project counts as modified when its
+folder changes or when git commits, switches branch or stages in it. Hidden folders and dependency folders such as `node_modules` and
 `target` are not searched.
 
 | Input | Action |
