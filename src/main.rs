@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gitfork::adapters::git::GitRepository;
+use gitfork::adapters::git::{GitRepository, GitWorkspace};
 use gitfork::adapters::tui::App;
 use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::execute;
@@ -30,7 +30,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let repository = GitRepository::open(&path)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-    let mut app = App::new(repository, now)?;
+    // Other projects are looked for under the home directory.
+    let workspace = GitWorkspace::new(env::home_dir().into_iter().collect());
+    let mut app = App::new(workspace, repository, now)?;
     ratatui::run(|terminal| {
         // Mouse reporting lets borders be dragged; it is turned off again
         // before the terminal is handed back.

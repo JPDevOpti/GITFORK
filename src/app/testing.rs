@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::app::ports::{Repository, RepositoryError};
+use crate::app::ports::{Repository, RepositoryError, Workspace};
 use crate::domain::{Author, Branch, BranchKind, Commit, FileChange, Hash, Tag};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FakeRepository {
+    pub root: PathBuf,
     pub head: Option<Hash>,
     pub commits: Vec<Commit>,
     pub branches: Vec<Branch>,
@@ -18,7 +19,7 @@ pub struct FakeRepository {
 
 impl Repository for FakeRepository {
     fn root(&self) -> &Path {
-        Path::new("/work/gitfork")
+        &self.root
     }
 
     fn head_commit(&self) -> Result<Option<Hash>, RepositoryError> {
@@ -43,6 +44,36 @@ impl Repository for FakeRepository {
 
     fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError> {
         Ok(self.files.get(commit).cloned().unwrap_or_default())
+    }
+}
+
+/// A machine whose projects are the given repositories, found by their root.
+#[derive(Debug, Default)]
+pub struct FakeWorkspace {
+    pub repositories: Vec<FakeRepository>,
+}
+
+impl Workspace for FakeWorkspace {
+    type Repository = FakeRepository;
+
+    fn projects(&self) -> Vec<PathBuf> {
+        self.repositories
+            .iter()
+            .map(|repository| repository.root.clone())
+            .collect()
+    }
+
+    fn open(&self, path: &Path) -> Result<FakeRepository, RepositoryError> {
+        self.repositories
+            .iter()
+            .find(|repository| repository.root == path)
+            .cloned()
+            .ok_or_else(|| {
+                RepositoryError::new(
+                    "could not open project",
+                    format!("not a git repository: {}", path.display()),
+                )
+            })
     }
 }
 
@@ -99,6 +130,7 @@ pub fn tag(name: &str, target: &str) -> Tag {
 /// ```
 pub fn sample_repository() -> FakeRepository {
     FakeRepository {
+        root: PathBuf::from("/work/gitfork"),
         head: Some(hash("d2")),
         commits: vec![
             commit("d2", &["d1"], "jp", 500),

@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use crate::adapters::tui::theme::Theme;
 
 /// Keys that work today, paired with what they do. Keep in sync with `keymap`.
-const HINTS: [(&str, &str); 8] = [
+const HINTS: [(&str, &str); 9] = [
     ("j/k", "move"),
     ("g/G", "first/last"),
     ("ctrl+d/u", "page"),
@@ -14,6 +14,7 @@ const HINTS: [(&str, &str); 8] = [
     ("tab", "next panel"),
     ("</>", "width"),
     ("+/-", "height"),
+    ("o", "open project"),
     ("q", "quit"),
 ];
 

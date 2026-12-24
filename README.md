@@ -17,7 +17,8 @@ branch, with the branches, versions, changed files and project tree around it.
    ```
 
 2. Press `j`/`k` to move through the commits, `q` to quit. Drag a border with the
-   mouse to resize panels. All keys: [docs/keymap.md](docs/keymap.md).
+   mouse to resize panels, and click the project name or press `o` to open
+   another project. All keys: [docs/keymap.md](docs/keymap.md).
 3. Run the checks:
 
    ```sh
@@ -30,7 +31,7 @@ Requires Rust 1.89 or newer and `git` on `PATH`.
 
 | Region | Shows |
 |--------|-------|
-| Top bar | Repository path and the newest commit on a remote: who made it and on which branch |
+| Top bar | Repository path (click it to switch project) and the newest commit on a remote: who made it and on which branch |
 | `[1]` Status | Current branch and its last commit |
 | `[2]` Branches | Local and remote branches, current one marked |
 | `[3]` Versions | Project tags and the unreleased work on top |
@@ -47,7 +48,7 @@ Requires Rust 1.89 or newer and `git` on `PATH`.
 | `src/domain` | Pure git concepts: commits, branches, tags, file changes |
 | `src/graph` | Lane layout of the commit graph, no I/O |
 | `src/app` | `Repository` port and the snapshot the panels read: labels, versions, last push |
-| `src/adapters/git` | `Repository` with gitoxide (`gix`) for history; the `git` binary for one commit's files |
+| `src/adapters/git` | `Repository` with gitoxide (`gix`) for history; the `git` binary for one commit's files; `Workspace` that finds the projects under the home directory |
 | `src/adapters/tui` | Ratatui interface, one module per panel |
 
 Details and the dependency rule: [docs/architecture.md](docs/architecture.md).

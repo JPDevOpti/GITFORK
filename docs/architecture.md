@@ -22,7 +22,8 @@ adapters/git ─┘       └▶ graph ─▶ domain
 | `adapters/tui` | `app`, `domain`, `graph` | `adapters/git` |
 
 `src/main.rs` is the only place that names both adapters: it opens the
-repository and hands it to the interface as a `Repository`.
+repository and hands it to the interface as a `Repository`, together with a
+`Workspace` that finds and opens the other projects of the machine.
 
 ## Interface: state apart from drawing
 
@@ -31,6 +32,7 @@ repository and hands it to the interface as a `Repository`.
 | `adapters/tui/app.rs` | Holds state; `update` changes it and `refresh` loads the selected commit |
 | `adapters/tui/details.rs` | Files and project tree of the selected commit |
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action` |
+| `adapters/tui/picker.rs` | The modal that lists the projects of the machine |
 | `adapters/tui/layout.rs` | Where each region goes; resizing by key or by dragging a border |
 | `adapters/tui/panels/*.rs` | Pure `render` functions, one per screen region |
 | `adapters/tui/theme.rs` | Colors |

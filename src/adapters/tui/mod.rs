@@ -8,6 +8,7 @@ pub mod details;
 pub mod keymap;
 pub mod layout;
 pub mod panels;
+pub mod picker;
 pub mod theme;
 
 pub use app::App;

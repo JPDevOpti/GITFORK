@@ -13,9 +13,10 @@ use super::details::Details;
 use super::keymap::{self, Action};
 use super::layout::{self, Divider, Regions, Sizes};
 use super::panels::{self, Panel, graph, short};
+use super::picker::Picker;
 use super::theme::Theme;
 use crate::app::Snapshot;
-use crate::app::ports::{Repository, RepositoryError};
+use crate::app::ports::{Repository, RepositoryError, Workspace};
 
 /// Commits loaded at start. Older history is left out until it can be
 /// loaded on demand.
@@ -27,9 +28,9 @@ const WHEEL_STEP: usize = 3;
 const INITIAL_SCREEN: Rect = Rect::new(0, 0, 160, 48);
 
 /// State of the interface and the only place that changes it.
-#[derive(Debug)]
-pub struct App<R> {
-    repository: R,
+pub struct App<W: Workspace> {
+    workspace: W,
+    repository: W::Repository,
     snapshot: Snapshot,
     /// Seconds since the Unix epoch, used to show how old commits are.
     now: i64,
@@ -45,26 +46,25 @@ pub struct App<R> {
     regions: Regions,
     /// The border being dragged with the mouse, if any.
     dragging: Option<Divider>,
+    /// The list of projects, while it is open. It takes every key and click.
+    picker: Option<Picker>,
     focus: Panel,
     running: bool,
     theme: Theme,
 }
 
-impl<R: Repository> App<R> {
-    /// Reads the repository and starts on the checked-out commit.
-    pub fn new(repository: R, now: i64) -> Result<Self, RepositoryError> {
+impl<W: Workspace> App<W> {
+    /// Reads `repository` and starts on its checked-out commit. `workspace`
+    /// is where other projects are found when the user switches.
+    pub fn new(workspace: W, repository: W::Repository, now: i64) -> Result<Self, RepositoryError> {
         let snapshot = Snapshot::load(&repository, COMMIT_LIMIT)?;
-        let selected = snapshot
-            .head
-            .as_ref()
-            .and_then(|head| snapshot.index_of(head))
-            .unwrap_or(0);
 
         let mut app = Self {
+            workspace,
             repository,
+            selected: checked_out(&snapshot),
             snapshot,
             now,
-            selected,
             scroll: 0,
             page: 1,
             details: None,
@@ -72,12 +72,18 @@ impl<R: Repository> App<R> {
             screen: INITIAL_SCREEN,
             regions: Sizes::default().regions(INITIAL_SCREEN),
             dragging: None,
+            picker: None,
             focus: Panel::Graph,
             running: true,
             theme: Theme::default(),
         };
         app.refresh();
         Ok(app)
+    }
+
+    /// True while the list of projects is open.
+    pub fn is_choosing_project(&self) -> bool {
+        self.picker.is_some()
     }
 
     pub fn focus(&self) -> Panel {
@@ -101,6 +107,11 @@ impl<R: Repository> App<R> {
     }
 
     pub fn update(&mut self, action: Action) {
+        if self.picker.is_some() {
+            self.update_picker(action);
+            return;
+        }
+
         let last = self.snapshot.commits.len().saturating_sub(1);
         let page = self.page.max(1);
         match action {
@@ -115,7 +126,72 @@ impl<R: Repository> App<R> {
             Action::PageDown => self.selected = (self.selected + page).min(last),
             Action::PageUp => self.selected = self.selected.saturating_sub(page),
             Action::Resize(change) => self.sizes.resize(self.focus, change, self.screen),
+            Action::OpenProjects => self.open_picker(),
+            // Nothing is open to confirm or dismiss.
+            Action::Confirm | Action::Cancel => {}
         }
+    }
+
+    fn open_picker(&mut self) {
+        self.dragging = None;
+        self.picker = Some(Picker::new(
+            self.workspace.projects(),
+            self.repository.root(),
+        ));
+    }
+
+    /// While the list of projects is open, moving keys act on it.
+    fn update_picker(&mut self, action: Action) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let page = self.page.max(1) as isize;
+        match action {
+            Action::SelectNext => picker.move_by(1),
+            Action::SelectPrevious => picker.move_by(-1),
+            Action::PageDown => picker.move_by(page),
+            Action::PageUp => picker.move_by(-page),
+            Action::SelectFirst => picker.select_first(),
+            Action::SelectLast => picker.select_last(),
+            Action::Confirm => self.open_selected_project(),
+            Action::Cancel | Action::Quit | Action::OpenProjects => self.picker = None,
+            Action::Focus(_) | Action::FocusNext | Action::FocusPrevious | Action::Resize(_) => {}
+        }
+    }
+
+    /// Switches to the project selected in the list. If it cannot be opened
+    /// the list stays up with the reason, and the current project is kept.
+    fn open_selected_project(&mut self) {
+        let Some(path) = self.picker.as_ref().and_then(Picker::selected) else {
+            return;
+        };
+        let opened = self.workspace.open(path).and_then(|repository| {
+            let snapshot = Snapshot::load(&repository, COMMIT_LIMIT)?;
+            Ok((repository, snapshot))
+        });
+
+        match opened {
+            Ok((repository, snapshot)) => {
+                self.selected = checked_out(&snapshot);
+                self.repository = repository;
+                self.snapshot = snapshot;
+                self.scroll = 0;
+                self.details = None;
+                self.picker = None;
+                self.refresh();
+            }
+            Err(error) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.error = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    /// True when `at` is on the badge or the project path of the top bar.
+    fn is_on_project_name(&self, at: Position) -> bool {
+        let bar = self.regions.top_bar;
+        bar.contains(at) && at.x < bar.x + panels::topbar::project_width(self.repository.root())
     }
 
     /// Where each region was drawn on the last frame.
@@ -127,7 +203,26 @@ impl<R: Repository> App<R> {
     /// the wheel moves the selected commit.
     pub fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
+        if let Some(picker) = &mut self.picker {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if picker.select_at(at) {
+                        self.open_selected_project();
+                    } else if !picker.contains(at) {
+                        self.picker = None;
+                    }
+                }
+                MouseEventKind::ScrollDown => picker.move_by(1),
+                MouseEventKind::ScrollUp => picker.move_by(-1),
+                _ => {}
+            }
+            return;
+        }
+
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if self.is_on_project_name(at) => {
+                self.open_picker();
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.dragging = layout::divider_at(&self.regions, at);
             }
@@ -267,13 +362,29 @@ impl<R: Repository> App<R> {
             &theme,
         );
         panels::keybar::render(frame, regions.key_bar, &theme);
+
+        if let Some(picker) = &mut self.picker {
+            picker.render(frame, screen, self.repository.root(), &theme);
+        }
     }
+}
+
+/// Position of the checked-out commit, or the first commit when there is none
+/// or it was not loaded.
+fn checked_out(snapshot: &Snapshot) -> usize {
+    snapshot
+        .head
+        .as_ref()
+        .and_then(|head| snapshot.index_of(head))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::testing::{FakeRepository, hash, sample_repository};
+    use crate::app::testing::{
+        FakeRepository, FakeWorkspace, commit, hash, local, sample_repository,
+    };
     use crate::domain::{ChangeKind, FileChange};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -307,17 +418,39 @@ mod tests {
         repository
     }
 
-    fn app() -> App<FakeRepository> {
-        App::new(repository(), NOW).unwrap()
+    fn app() -> App<FakeWorkspace> {
+        App::new(workspace(), repository(), NOW).unwrap()
     }
 
-    fn draw_sized(app: &mut App<FakeRepository>, width: u16, height: u16) -> Terminal<TestBackend> {
+    /// A second project, with one commit of its own.
+    fn other_project() -> FakeRepository {
+        FakeRepository {
+            root: PathBuf::from("/work/pathsys"),
+            head: Some(hash("p1")),
+            commits: vec![commit("p1", &[], "mar", 400)],
+            branches: vec![local("main", "p1", true)],
+            ..FakeRepository::default()
+        }
+    }
+
+    /// The machine holds the sample project and `other_project`.
+    fn workspace() -> FakeWorkspace {
+        FakeWorkspace {
+            repositories: vec![repository(), other_project()],
+        }
+    }
+
+    fn left_click(app: &mut App<FakeWorkspace>, column: u16, row: u16) {
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
+    }
+
+    fn draw_sized(app: &mut App<FakeWorkspace>, width: u16, height: u16) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
         terminal
     }
 
-    fn draw(app: &mut App<FakeRepository>) -> Terminal<TestBackend> {
+    fn draw(app: &mut App<FakeWorkspace>) -> Terminal<TestBackend> {
         draw_sized(app, 140, 40)
     }
 
@@ -355,7 +488,7 @@ mod tests {
         let mut repository = repository();
         repository.head = Some(hash("m2"));
 
-        let app = App::new(repository, NOW).unwrap();
+        let app = App::new(FakeWorkspace::default(), repository, NOW).unwrap();
 
         assert!(app.is_running());
         assert_eq!(app.focus(), Panel::Graph);
@@ -502,6 +635,157 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_project_name_opens_the_list_of_projects() {
+        let mut app = app();
+        draw(&mut app);
+        let path = find(&draw(&mut app), "/work/gitfork").unwrap();
+
+        left_click(&mut app, path.x + 3, path.y);
+        let terminal = draw(&mut app);
+
+        assert!(app.is_choosing_project());
+        assert_shown(&terminal, "Open project");
+        assert_shown(&terminal, "● gitfork");
+        assert_shown(&terminal, "pathsys");
+        assert_shown(&terminal, "enter open · esc close");
+    }
+
+    #[test]
+    fn clicking_elsewhere_on_the_top_bar_opens_nothing() {
+        let mut app = app();
+        let terminal = draw(&mut app);
+        let push = find(&terminal, "last push").unwrap();
+
+        left_click(&mut app, push.x, push.y);
+
+        assert!(!app.is_choosing_project());
+    }
+
+    #[test]
+    fn o_opens_the_list_and_escape_closes_it_keeping_the_project() {
+        let mut app = app();
+
+        app.update(Action::OpenProjects);
+        assert!(app.is_choosing_project());
+        app.update(Action::Cancel);
+
+        assert!(!app.is_choosing_project());
+        assert!(app.is_running());
+        assert_shown(&draw(&mut app), "/work/gitfork");
+    }
+
+    #[test]
+    fn choosing_another_project_shows_its_repository() {
+        let mut app = app();
+        app.update(Action::SelectLast);
+        app.update(Action::OpenProjects);
+
+        // The list starts on the open project; the other one is below it.
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert!(!app.is_choosing_project());
+        assert_eq!(app.selected(), 0);
+        assert_shown(&terminal, "/work/pathsys");
+        assert_shown(&terminal, "commit p1");
+        assert_shown(&terminal, "1 of 1");
+        assert!(find(&terminal, "commit d2").is_none());
+        assert_eq!(app.details().unwrap().commit, 0);
+    }
+
+    #[test]
+    fn keys_move_the_list_and_not_the_graph_while_it_is_open() {
+        let mut app = app();
+        app.update(Action::OpenProjects);
+
+        app.update(Action::SelectNext);
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::Quit);
+
+        assert_eq!(app.selected(), 0);
+        assert_eq!(app.focus(), Panel::Graph);
+        assert!(app.is_running(), "q closes the list instead of quitting");
+        assert!(!app.is_choosing_project());
+    }
+
+    #[test]
+    fn clicking_a_project_in_the_list_opens_it() {
+        let mut app = app();
+        app.update(Action::OpenProjects);
+        let row = find(&draw(&mut app), "pathsys").unwrap();
+
+        left_click(&mut app, row.x, row.y);
+
+        assert!(!app.is_choosing_project());
+        assert_shown(&draw(&mut app), "/work/pathsys");
+    }
+
+    #[test]
+    fn clicking_outside_the_list_closes_it() {
+        let mut app = app();
+        app.update(Action::OpenProjects);
+        draw(&mut app);
+
+        left_click(&mut app, 1, 30);
+
+        assert!(!app.is_choosing_project());
+        assert_shown(&draw(&mut app), "/work/gitfork");
+    }
+
+    #[test]
+    fn project_that_cannot_be_opened_keeps_the_list_up_with_the_reason() {
+        let mut workspace = workspace();
+        // Listed, but gone by the time it is opened.
+        workspace.repositories.truncate(1);
+        let mut app = App::new(workspace, repository(), NOW).unwrap();
+        app.update(Action::OpenProjects);
+        app.picker = Some(Picker::new(
+            vec![PathBuf::from("/work/gitfork"), PathBuf::from("/work/gone")],
+            std::path::Path::new("/work/gitfork"),
+        ));
+
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert!(app.is_choosing_project());
+        assert_shown(
+            &terminal,
+            "could not open project: not a git repository: /work/gone",
+        );
+        assert_shown(&terminal, "/work/gitfork");
+    }
+
+    #[test]
+    fn list_says_so_when_no_project_is_found() {
+        let mut app = App::new(FakeWorkspace::default(), repository(), NOW).unwrap();
+
+        app.update(Action::OpenProjects);
+
+        assert_shown(&draw(&mut app), "no git projects found");
+    }
+
+    #[test]
+    fn borders_cannot_be_dragged_behind_the_list() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+        let border = before.graph.right() - 1;
+        app.update(Action::OpenProjects);
+        draw(&mut app);
+
+        app.mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border - 10,
+            30,
+        ));
+        draw(&mut app);
+
+        assert_eq!(*app.regions(), before);
+    }
+
+    #[test]
     fn details_follow_the_selection_only_after_a_refresh() {
         let mut app = app();
         assert_eq!(app.details().unwrap().changes.len(), 1);
@@ -517,7 +801,7 @@ mod tests {
 
     #[test]
     fn empty_repository_renders_without_commits() {
-        let mut app = App::new(FakeRepository::default(), NOW).unwrap();
+        let mut app = App::new(FakeWorkspace::default(), FakeRepository::default(), NOW).unwrap();
         app.update(Action::SelectNext);
         app.update(Action::SelectLast);
 

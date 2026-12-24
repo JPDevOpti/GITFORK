@@ -26,7 +26,7 @@ Branch: `feat/first-version` (from `feat/read-repository`). Delivery strategy: a
 - [x] T5 (S5, S6) inline: commit files and project tree (port + git adapter + panels). Adapter half RED/GREEN in T2; panels tested alongside.
 - [x] T6 (S7, S9) inline: commands menu (display only), key bar, run in a Kitty window. Menu shown, not connected; launched in Kitty on a real repository.
 - [x] T7 (S10) inline: resizable panels (`tui/layout.rs`, mouse drag, keys). Layout RED: 10 failing, GREEN: 18. App wiring tested alongside; drag and wheel mutations caught.
-- [ ] T8 (S11) inline: project picker modal (workspace port, home scan, click on the project name).
+- [x] T8 (S11) inline: project picker modal (workspace port, home scan, click on the project name). Discovery RED: 6 failing, GREEN with the rest at 143. Modal and wiring tested alongside; name-click and switch mutations caught. Real scan: 16 projects in 2 ms.
 
 Route evidence: all inline; no Writer trigger (units share the port, the snapshot and `App`, so they are not independent).
 

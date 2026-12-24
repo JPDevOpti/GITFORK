@@ -37,6 +37,16 @@ pub trait Repository {
     fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError>;
 }
 
+/// The git projects of this machine and the way to open one.
+pub trait Workspace {
+    type Repository: Repository;
+
+    /// Root of every git project found, sorted by path.
+    fn projects(&self) -> Vec<PathBuf>;
+
+    fn open(&self, path: &Path) -> Result<Self::Repository, RepositoryError>;
+}
+
 /// A repository could not be read. `context` says what was being attempted.
 #[derive(Debug)]
 pub struct RepositoryError {

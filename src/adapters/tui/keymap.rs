@@ -19,6 +19,11 @@ pub enum Action {
     PageUp,
     /// Resize the focused panel.
     Resize(Resize),
+    /// Show the list of projects to switch to another one.
+    OpenProjects,
+    /// Accept or dismiss what is open, such as the project list.
+    Confirm,
+    Cancel,
 }
 
 pub fn action_for(key: &KeyEvent) -> Option<Action> {
@@ -28,6 +33,9 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('d') if control => Some(Action::PageDown),
         KeyCode::Char('u') if control => Some(Action::PageUp),
         KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('o') => Some(Action::OpenProjects),
+        KeyCode::Enter => Some(Action::Confirm),
+        KeyCode::Esc => Some(Action::Cancel),
         KeyCode::Char('j') | KeyCode::Down => Some(Action::SelectNext),
         KeyCode::Char('k') | KeyCode::Up => Some(Action::SelectPrevious),
         KeyCode::Char('g') | KeyCode::Home => Some(Action::SelectFirst),
@@ -132,6 +140,13 @@ mod tests {
                 "{character}"
             );
         }
+    }
+
+    #[test]
+    fn o_opens_the_project_list_and_enter_and_esc_answer_it() {
+        assert_eq!(press(KeyCode::Char('o')), Some(Action::OpenProjects));
+        assert_eq!(press(KeyCode::Enter), Some(Action::Confirm));
+        assert_eq!(press(KeyCode::Esc), Some(Action::Cancel));
     }
 
     #[test]

@@ -9,6 +9,17 @@ use super::{short, spread};
 use crate::adapters::tui::theme::Theme;
 use crate::app::LastPush;
 
+const BADGE: &str = " gitfork ";
+const GAP: &str = "  ";
+const MENU_HINT: &str = " ▾";
+
+/// Columns the badge and the project path take from the left edge. A click
+/// on them opens the list of projects.
+pub fn project_width(repo_root: &Path) -> u16 {
+    let path = repo_root.display().to_string().chars().count();
+    (BADGE.len() + GAP.len() + path + MENU_HINT.chars().count()) as u16
+}
+
 /// App badge and repository path on the left; on the right the newest
 /// commit that reached a remote, who made it and on which branch.
 pub fn render(
@@ -25,9 +36,11 @@ pub fn render(
         .add_modifier(Modifier::BOLD);
 
     let left = vec![
-        Span::styled(" gitfork ", badge),
-        Span::raw("  "),
+        Span::styled(BADGE, badge),
+        Span::raw(GAP),
         Span::styled(repo_root.display().to_string(), dim),
+        // Hints that the project name opens the list of projects.
+        Span::styled(MENU_HINT, Style::new().fg(theme.accent)),
     ];
     let right = match last_push {
         Some(push) => vec![

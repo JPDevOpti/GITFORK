@@ -6,6 +6,7 @@ mod log;
 mod refs;
 #[cfg(test)]
 mod testing;
+mod workspace;
 
 use std::error::Error;
 use std::fmt;
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use crate::app::ports::{Repository, RepositoryError};
 use crate::domain::{Branch, Commit, FileChange, Hash, Tag};
+
+pub use workspace::GitWorkspace;
 
 #[derive(Debug)]
 pub enum GitError {

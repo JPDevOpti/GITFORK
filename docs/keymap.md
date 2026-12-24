@@ -18,6 +18,7 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `5` | Focus Explorer |
 | `>` / `<` | Make the focused panel wider / narrower |
 | `+` / `-` | Make the focused panel taller / shorter |
+| `o` | Open the list of projects |
 | `Tab` | Focus the next panel |
 | `Shift+Tab` | Focus the previous panel |
 | `q`, `Ctrl+C` | Quit |
@@ -26,8 +27,21 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 
 | Gesture | Action |
 |---------|--------|
+| Click the project name in the top bar | Open the list of projects |
 | Drag a border between two panels | Resize the panels on both sides |
 | Wheel | Move the selected commit three at a time |
+
+## List of projects
+
+Lists the git repositories found under the home directory, up to four folders
+deep. Hidden folders and dependency folders such as `node_modules` and
+`target` are not searched.
+
+| Input | Action |
+|-------|--------|
+| `j` / `k`, arrows, wheel | Move through the list |
+| `Enter`, click on a project | Open it |
+| `Esc`, `q`, click outside | Close the list and keep the current project |
 
 Sizes last until gitfork is closed. While it runs the terminal reports the
 mouse to gitfork, so selecting text needs the terminal's own override
