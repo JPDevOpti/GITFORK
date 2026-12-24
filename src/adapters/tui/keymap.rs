@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::layout::Resize;
+use super::layout::{Resize, Side};
 use super::panels::Panel;
 
 /// What a key press asks the application to do.
@@ -20,6 +20,8 @@ pub enum Action {
     PageUp,
     /// Resize the focused panel.
     Resize(Resize),
+    /// Hide the column on that side of the graph, or show it again.
+    ToggleColumn(Side),
     /// Show the list of projects to switch to another one.
     OpenProjects,
     /// Act on the cursor row of the focused panel, or accept what is open,
@@ -73,6 +75,8 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
         // `=` is `+` without Shift on most keyboards.
         KeyCode::Char('+' | '=') => Some(Action::Resize(Resize::Taller)),
         KeyCode::Char('-') => Some(Action::Resize(Resize::Shorter)),
+        KeyCode::Char('[') => Some(Action::ToggleColumn(Side::Left)),
+        KeyCode::Char(']') => Some(Action::ToggleColumn(Side::Right)),
         KeyCode::Tab => Some(Action::FocusNext),
         KeyCode::BackTab => Some(Action::FocusPrevious),
         KeyCode::Char(digit) => digit
@@ -186,6 +190,18 @@ mod tests {
     }
 
     #[test]
+    fn square_brackets_hide_or_show_the_column_on_their_side() {
+        assert_eq!(
+            press(KeyCode::Char('[')),
+            Some(Action::ToggleColumn(Side::Left))
+        );
+        assert_eq!(
+            press(KeyCode::Char(']')),
+            Some(Action::ToggleColumn(Side::Right))
+        );
+    }
+
+    #[test]
     fn space_toggles_a_folder_and_h_and_l_close_and_open_it() {
         let cases = [
             (KeyCode::Char(' '), Action::ToggleFolder),
@@ -221,7 +237,7 @@ mod tests {
     fn while_typing_every_printable_key_is_text() {
         let typed = |code| typing_action_for(&KeyEvent::new(code, KeyModifiers::NONE));
 
-        for character in ['q', 'j', 'o', 'n', '/', '0', ' ', '>', '+'] {
+        for character in ['q', 'j', 'o', 'n', '/', '0', ' ', '>', '+', '[', ']'] {
             assert_eq!(
                 typed(KeyCode::Char(character)),
                 Some(Action::Type(character)),

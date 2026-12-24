@@ -20,7 +20,7 @@ pub enum Keys {
 }
 
 /// Keys that work whatever panel is focused. Keep in sync with `keymap`.
-const ALWAYS: [Hint; 10] = [
+const ALWAYS: [Hint; 11] = [
     ("j/k", "move"),
     ("g/G", "first/last"),
     ("ctrl+d/u", "page"),
@@ -29,6 +29,7 @@ const ALWAYS: [Hint; 10] = [
     ("tab", "next panel"),
     ("</>", "width"),
     ("+/-", "height"),
+    ("[/]", "side columns"),
     ("f5", "reload"),
     ("o", "open project"),
 ];

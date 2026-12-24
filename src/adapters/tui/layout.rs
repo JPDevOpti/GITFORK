@@ -14,6 +14,8 @@ pub const MIN_PANEL_HEIGHT: u16 = 3;
 pub const MIN_GRAPH_HEIGHT: u16 = 5;
 
 const WIDTH_STEP: u16 = 2;
+/// A button on the top border of the graph: its arrow and a space each side.
+const BUTTON_WIDTH: u16 = 3;
 /// Largest size read from the layout file; beyond any terminal.
 const MAX_SAVED_SIZE: u16 = 10_000;
 
@@ -37,6 +39,28 @@ pub struct Sizes {
     pub branches: u16,
     pub versions: u16,
     pub commands: u16,
+    /// A hidden side column gives its room to the graph and keeps its size
+    /// for when it is shown again.
+    pub hide_left: bool,
+    pub hide_right: bool,
+}
+
+/// One of the two columns beside the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    /// The column `panel` is in. The graph is in neither.
+    pub fn of(panel: Panel) -> Option<Side> {
+        match panel {
+            Panel::Graph => None,
+            Panel::Status | Panel::Branches | Panel::Versions | Panel::Files => Some(Side::Left),
+            Panel::Explorer => Some(Side::Right),
+        }
+    }
 }
 
 impl Default for Sizes {
@@ -49,6 +73,8 @@ impl Default for Sizes {
             branches: 12,
             versions: 6,
             commands: 7,
+            hide_left: false,
+            hide_right: false,
         }
     }
 }
@@ -78,6 +104,29 @@ impl Regions {
             Panel::Files => self.files,
             Panel::Explorer => self.explorer,
         }
+    }
+
+    /// The button on the top border of the graph that hides or shows the
+    /// column on `side`, at the end of the border next to that column. Empty
+    /// when the graph is too narrow to hold the two of them.
+    pub fn column_button(&self, side: Side) -> Rect {
+        let graph = self.graph;
+        // Both buttons, the corners and a stretch of border between them.
+        if graph.height == 0 || graph.width < 2 * BUTTON_WIDTH + 3 {
+            return Rect::default();
+        }
+        let x = match side {
+            Side::Left => graph.x + 1,
+            Side::Right => graph.right() - 1 - BUTTON_WIDTH,
+        };
+        Rect::new(x, graph.y, BUTTON_WIDTH, 1)
+    }
+
+    /// The button under the mouse position `at`, if any.
+    pub fn button_at(&self, at: Position) -> Option<Side> {
+        [Side::Left, Side::Right]
+            .into_iter()
+            .find(|side| self.column_button(*side).contains(at))
     }
 
     /// The panel under the mouse position `at`. The bars and the Commands
@@ -120,10 +169,13 @@ impl Sizes {
             branches,
             versions,
             commands,
+            hide_left,
+            hide_right,
         } = self;
         format!(
             "proportional={proportional}\nleft={left}\nright={right}\nstatus={status}\n\
-             branches={branches}\nversions={versions}\ncommands={commands}\n"
+             branches={branches}\nversions={versions}\ncommands={commands}\n\
+             hide_left={hide_left}\nhide_right={hide_right}\n"
         )
     }
 
@@ -136,8 +188,14 @@ impl Sizes {
                 continue;
             };
             let value = value.trim();
-            if key.trim() == "proportional" {
-                sizes.proportional = value.parse().unwrap_or(sizes.proportional);
+            let flag = match key.trim() {
+                "proportional" => Some(&mut sizes.proportional),
+                "hide_left" => Some(&mut sizes.hide_left),
+                "hide_right" => Some(&mut sizes.hide_right),
+                _ => None,
+            };
+            if let Some(flag) = flag {
+                *flag = value.parse().unwrap_or(*flag);
                 continue;
             }
             let size = match key.trim() {
@@ -156,6 +214,26 @@ impl Sizes {
             }
         }
         sizes
+    }
+
+    pub fn is_hidden(&self, side: Side) -> bool {
+        match side {
+            Side::Left => self.hide_left,
+            Side::Right => self.hide_right,
+        }
+    }
+
+    /// True when `panel` is in a hidden column.
+    pub fn hides(&self, panel: Panel) -> bool {
+        Side::of(panel).is_some_and(|side| self.is_hidden(side))
+    }
+
+    /// Hides the column on `side`, or shows it again.
+    pub fn toggle(&mut self, side: Side) {
+        match side {
+            Side::Left => self.hide_left = !self.hide_left,
+            Side::Right => self.hide_right = !self.hide_right,
+        }
     }
 
     /// These sizes with the side columns worked out for `screen`.
@@ -181,8 +259,11 @@ impl Sizes {
         let body_height = body_height(screen);
         let body_y = screen.y + bar;
 
-        let left_width = sizes.left.min(screen.width);
-        let right_width = sizes.right.min(screen.width - left_width);
+        // A hidden column takes no room, so its panels come out empty and
+        // the graph reaches the edge of the screen.
+        let shown = |side: Side, width: u16| if sizes.is_hidden(side) { 0 } else { width };
+        let left_width = shown(Side::Left, sizes.left.min(screen.width));
+        let right_width = shown(Side::Right, sizes.right.min(screen.width - left_width));
         let center_width = screen.width - left_width - right_width;
         let center_x = screen.x + left_width;
 
@@ -233,10 +314,7 @@ impl Sizes {
         if matches!(change, Resize::Wider | Resize::Narrower) {
             *self = self.resolved(screen);
         }
-        let in_left_column = matches!(
-            panel,
-            Panel::Status | Panel::Branches | Panel::Versions | Panel::Files
-        );
+        let in_left_column = Side::of(panel) == Some(Side::Left);
         match (change, panel) {
             (Resize::Wider, _) if in_left_column => self.set_left(self.left + WIDTH_STEP, screen),
             (Resize::Narrower, _) if in_left_column => {
@@ -304,12 +382,20 @@ impl Sizes {
         }
     }
 
+    /// A hidden column keeps the width it had: nothing on screen shows what
+    /// a change to it would do.
     fn set_left(&mut self, width: u16, screen: Rect) {
+        if self.hide_left {
+            return;
+        }
         let most = screen.width.saturating_sub(MIN_CENTER_WIDTH + self.right);
         self.left = width.clamp(MIN_SIDE_WIDTH, most.max(MIN_SIDE_WIDTH));
     }
 
     fn set_right(&mut self, width: u16, screen: Rect) {
+        if self.hide_right {
+            return;
+        }
         let most = screen.width.saturating_sub(MIN_CENTER_WIDTH + self.left);
         self.right = width.clamp(MIN_SIDE_WIDTH, most.max(MIN_SIDE_WIDTH));
     }
@@ -388,10 +474,12 @@ pub fn divider_at(regions: &Regions, at: Position) -> Option<Divider> {
         return None;
     }
 
-    if on_edge(regions.status.right(), regions.graph.x, at.x) {
+    // A hidden column is empty: the graph ends at the screen, not at a
+    // border shared with it.
+    if !regions.status.is_empty() && on_edge(regions.status.right(), regions.graph.x, at.x) {
         return Some(Divider::LeftOfGraph);
     }
-    if on_edge(regions.graph.right(), regions.explorer.x, at.x) {
+    if !regions.explorer.is_empty() && on_edge(regions.graph.right(), regions.explorer.x, at.x) {
         return Some(Divider::RightOfGraph);
     }
 
@@ -680,6 +768,8 @@ mod tests {
             branches: 9,
             versions: 8,
             commands: 5,
+            hide_left: true,
+            hide_right: true,
         }
     }
 
@@ -687,8 +777,143 @@ mod tests {
     fn sizes_are_written_as_one_key_value_line_each() {
         assert_eq!(
             custom_sizes().to_text(),
-            "proportional=false\nleft=60\nright=52\nstatus=4\nbranches=9\nversions=8\ncommands=5\n"
+            "proportional=false\nleft=60\nright=52\nstatus=4\nbranches=9\nversions=8\ncommands=5\n\
+             hide_left=true\nhide_right=true\n"
         );
+    }
+
+    #[test]
+    fn file_written_before_columns_could_be_hidden_still_loads() {
+        let text =
+            "proportional=false\nleft=60\nright=52\nstatus=4\nbranches=9\nversions=8\ncommands=5\n";
+
+        assert_eq!(
+            Sizes::from_text(text),
+            Sizes {
+                hide_left: false,
+                hide_right: false,
+                ..custom_sizes()
+            }
+        );
+    }
+
+    #[test]
+    fn hidden_columns_are_read_one_by_one_and_a_bad_value_shows_the_column() {
+        let sizes = Sizes::from_text("hide_right = true\nhide_left=perhaps\n");
+
+        assert_eq!(
+            sizes,
+            Sizes {
+                hide_right: true,
+                ..Sizes::default()
+            }
+        );
+    }
+
+    fn hiding(sides: &[Side]) -> Sizes {
+        let mut sizes = Sizes::default();
+        for side in sides {
+            sizes.toggle(*side);
+        }
+        sizes
+    }
+
+    #[test]
+    fn hidden_column_gives_its_room_to_the_graph() {
+        let shown = Sizes::default().regions(SCREEN);
+
+        let left = hiding(&[Side::Left]).regions(SCREEN);
+        assert_eq!(left.graph, Rect::new(0, 1, 41 + 63, 31));
+        assert_eq!(left.commands, Rect::new(0, 32, 41 + 63, 7));
+        assert_eq!(left.explorer, shown.explorer);
+        for hidden in [left.status, left.branches, left.versions, left.files] {
+            assert!(hidden.is_empty(), "{hidden:?}");
+        }
+
+        let right = hiding(&[Side::Right]).regions(SCREEN);
+        assert_eq!(right.graph, Rect::new(41, 1, 63 + 36, 31));
+        assert_eq!(right.status, shown.status);
+        assert!(right.explorer.is_empty());
+
+        let both = hiding(&[Side::Left, Side::Right]).regions(SCREEN);
+        assert_eq!(both.graph, Rect::new(0, 1, 140, 31));
+        assert_eq!(both.key_bar, shown.key_bar);
+    }
+
+    #[test]
+    fn showing_a_column_again_brings_its_size_back() {
+        let mut sizes = Sizes::default();
+        sizes.drag(Divider::LeftOfGraph, Position::new(59, 10), SCREEN);
+        let before = sizes.regions(SCREEN);
+
+        sizes.toggle(Side::Left);
+        assert!(sizes.is_hidden(Side::Left) && !sizes.is_hidden(Side::Right));
+        assert!(sizes.hides(Panel::Branches) && !sizes.hides(Panel::Explorer));
+        assert!(!sizes.hides(Panel::Graph));
+        sizes.toggle(Side::Left);
+
+        assert_eq!(sizes.regions(SCREEN), before);
+        assert_eq!(sizes.left, 60);
+    }
+
+    #[test]
+    fn hidden_column_has_no_panel_and_no_border_to_drag() {
+        let regions = hiding(&[Side::Left, Side::Right]).regions(SCREEN);
+
+        for y in 1..39 {
+            for x in [0, 1, 40, 41, 103, 104, 138, 139] {
+                let at = Position::new(x, y);
+                let found = divider_at(&regions, at);
+                assert!(
+                    matches!(found, None | Some(Divider::BelowGraph)),
+                    "{at:?}: {found:?}"
+                );
+                assert!(matches!(regions.panel_at(at), None | Some(Panel::Graph)));
+            }
+        }
+        // The border under the graph is still there, now across the screen.
+        assert_eq!(
+            divider_at(&regions, Position::new(5, 31)),
+            Some(Divider::BelowGraph)
+        );
+    }
+
+    #[test]
+    fn hidden_column_is_left_alone_by_resizing_and_dragging() {
+        let mut sizes = hiding(&[Side::Right]).resolved(SCREEN);
+        let before = sizes;
+
+        sizes.resize(Panel::Explorer, Resize::Wider, SCREEN);
+        sizes.drag(Divider::RightOfGraph, Position::new(90, 10), SCREEN);
+        assert_eq!(sizes, before);
+
+        // The graph trades width only with the column that is shown.
+        sizes.resize(Panel::Graph, Resize::Wider, SCREEN);
+        assert_eq!((sizes.left, sizes.right), (before.left - 1, before.right));
+    }
+
+    #[test]
+    fn column_buttons_sit_at_both_ends_of_the_top_border_of_the_graph() {
+        let regions = Sizes::default().regions(SCREEN);
+
+        assert_eq!(regions.column_button(Side::Left), Rect::new(42, 1, 3, 1));
+        assert_eq!(regions.column_button(Side::Right), Rect::new(100, 1, 3, 1));
+        assert_eq!(regions.button_at(Position::new(43, 1)), Some(Side::Left));
+        assert_eq!(regions.button_at(Position::new(102, 1)), Some(Side::Right));
+        assert_eq!(regions.button_at(Position::new(43, 2)), None);
+        assert_eq!(regions.button_at(Position::new(60, 1)), None);
+        // The corners belong to the borders that are dragged.
+        assert_eq!(regions.button_at(Position::new(41, 1)), None);
+        assert_eq!(regions.button_at(Position::new(103, 1)), None);
+    }
+
+    #[test]
+    fn graph_too_narrow_for_two_buttons_has_none() {
+        let mut regions = Sizes::default().regions(SCREEN);
+        regions.graph.width = 8;
+
+        assert!(regions.column_button(Side::Left).is_empty());
+        assert_eq!(regions.button_at(Position::new(43, 1)), None);
     }
 
     #[test]

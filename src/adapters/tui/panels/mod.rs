@@ -83,6 +83,12 @@ impl Panel {
 
 /// The rounded border every panel shares; the focused one uses the accent color.
 pub fn bordered(title: String, focused: bool, theme: &Theme) -> Block<'static> {
+    bordered_after(0, title, focused, theme)
+}
+
+/// The same border with `lead` columns kept free before the title, and one
+/// of border after them, for what a panel draws there itself.
+pub fn bordered_after(lead: u16, title: String, focused: bool, theme: &Theme) -> Block<'static> {
     let (border, title_style) = if focused {
         (
             theme.accent,
@@ -92,11 +98,14 @@ pub fn bordered(title: String, focused: bool, theme: &Theme) -> Block<'static> {
         (theme.border, Style::new().fg(theme.dim))
     };
 
-    Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border))
-        .title(format!(" {title} "))
-        .title_style(title_style)
+        .title_style(title_style);
+    if lead > 0 {
+        block = block.title(" ".repeat(usize::from(lead)));
+    }
+    block.title(format!(" {title} "))
 }
 
 /// `block` with the position of the cursor in its list on the bottom border,

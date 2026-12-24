@@ -22,6 +22,8 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `5` | Focus Explorer |
 | `>` / `<` | Make the focused panel wider / narrower |
 | `+` / `-` | Make the focused panel taller / shorter |
+| `[` | Hide the left column, or show it again |
+| `]` | Hide the right column, or show it again |
 | `/` | Search the commits |
 | `n` / `N` | Go to the next / previous commit that matches the search |
 | `Esc` | End the search |
@@ -113,11 +115,27 @@ by hand.
 What is opened or closed by hand is remembered per project until gitfork
 closes, and stays that way when another commit is selected.
 
+## Side columns
+
+`[` hides the left column (Status, Branches, Versions and Files changed) and
+`]` the right one (Explorer); the same key shows the column again. The top
+border of the Graph carries a button at each end, next to the column it
+controls: `«` at the left end hides the left column and turns into `»` to
+bring it back, and the right end mirrors it. A click on a button does the same
+as its key.
+
+A hidden column gives its room to the graph. Its panels are not drawn and
+cannot take the focus: their number keys do nothing and `Tab` passes over
+them. If the focused panel is hidden, the focus moves to the Graph. The border
+of a hidden column cannot be dragged, and resizing leaves its width alone, so
+the column comes back as wide as it was.
+
 ## Mouse
 
 | Gesture | Action |
 |---------|--------|
 | Click the project name in the top bar | Open the list of projects |
+| Click `«` or `»` on the top border of the graph | Hide or show the column at that end |
 | Drag a border between two panels | Resize the panels on both sides |
 | Click inside a panel | Focus it |
 | Click a commit in the graph | Select it |
@@ -149,7 +167,8 @@ needs the terminal's own override (`Shift` + drag in most terminals).
 
 ## Panel sizes
 
-Sizes are remembered between sessions. They are saved on quit to
+Sizes, and which side columns are hidden, are remembered between sessions.
+They are saved on quit to
 `$XDG_CONFIG_HOME/gitfork/layout`, or to `~/.config/gitfork/layout` when that
 variable is not set, and read at start:
 
@@ -161,9 +180,12 @@ status=5
 branches=12
 versions=6
 commands=7
+hide_left=false
+hide_right=false
 ```
 
-`left` and `right` are the widths of the side columns, the rest are heights.
+`left` and `right` are the widths of the side columns, `hide_left` and
+`hide_right` say whether each is hidden, and the rest are heights.
 While `proportional` is `true` the side columns follow the width of the
 screen and `left` and `right` are not used; resizing a column by hand turns it
 off. A missing or unreadable file means the default sizes, a missing key its

@@ -14,7 +14,7 @@ use ratatui::{DefaultTerminal, Frame};
 use super::cursor::{Cursor, Cursors};
 use super::details::Details;
 use super::keymap::{self, Action};
-use super::layout::{self, Divider, Regions, Sizes};
+use super::layout::{self, Divider, Regions, Side, Sizes};
 use super::panels::explorer::{Folds, TreeLine, TreeLineKind};
 use super::panels::keybar::Keys;
 use super::panels::{self, Panel, branches, explorer, graph, short, versions};
@@ -219,9 +219,11 @@ impl<W: Workspace> App<W> {
 
         match action {
             Action::Quit => self.running = false,
+            // A panel in a hidden column is not there to take the focus.
+            Action::Focus(panel) if self.sizes.hides(panel) => {}
             Action::Focus(panel) => self.focus = panel,
-            Action::FocusNext => self.focus = self.focus.next(),
-            Action::FocusPrevious => self.focus = self.focus.previous(),
+            Action::FocusNext => self.focus_towards(Panel::next),
+            Action::FocusPrevious => self.focus_towards(Panel::previous),
             Action::SelectNext => self.move_cursor(Motion::Rows(1)),
             Action::SelectPrevious => self.move_cursor(Motion::Rows(-1)),
             Action::SelectFirst => self.move_cursor(Motion::First),
@@ -229,6 +231,7 @@ impl<W: Workspace> App<W> {
             Action::PageDown => self.move_cursor(Motion::Pages(1)),
             Action::PageUp => self.move_cursor(Motion::Pages(-1)),
             Action::Resize(change) => self.sizes.resize(self.focus, change, self.screen),
+            Action::ToggleColumn(side) => self.toggle_column(side),
             Action::OpenProjects => self.open_picker(),
             Action::Confirm => self.activate(),
             Action::Reload => self.reload(),
@@ -245,6 +248,26 @@ impl<W: Workspace> App<W> {
             Action::Cancel => self.search = None,
         }
         self.load_older_commits();
+    }
+
+    /// Moves the focus one panel on in the direction of `step`, passing over
+    /// the panels of a hidden column. The graph is always there to stop at.
+    fn focus_towards(&mut self, step: fn(Panel) -> Panel) {
+        let mut panel = step(self.focus);
+        while self.sizes.hides(panel) {
+            panel = step(panel);
+        }
+        self.focus = panel;
+    }
+
+    /// Hides the column on `side` of the graph, or shows it again. A focus
+    /// left on a panel that is no longer drawn goes to the graph.
+    fn toggle_column(&mut self, side: Side) {
+        self.sizes.toggle(side);
+        self.dragging = None;
+        if self.sizes.hides(self.focus) {
+            self.focus = Panel::Graph;
+        }
     }
 
     /// Starts typing a search from the selected commit. The matches are in
@@ -476,6 +499,7 @@ impl<W: Workspace> App<W> {
             | Action::FocusNext
             | Action::FocusPrevious
             | Action::Resize(_)
+            | Action::ToggleColumn(_)
             | Action::Reload
             | Action::Search
             | Action::SearchNext
@@ -570,6 +594,10 @@ impl<W: Workspace> App<W> {
                 // Picking something with the mouse ends the typing; the
                 // query stays for `n` and `N`.
                 self.finish_typing();
+                if let Some(side) = self.regions.button_at(at) {
+                    self.toggle_column(side);
+                    return;
+                }
                 // A border belongs to the panels on both sides: pressing on
                 // it starts a drag and is never a click on either of them.
                 self.dragging = layout::divider_at(&self.regions, at);
@@ -879,6 +907,11 @@ impl<W: Workspace> App<W> {
             now: self.now,
             truncated: self.is_truncated(),
             notice: self.notice.as_deref(),
+            buttons: [Side::Left, Side::Right].map(|side| graph::Button {
+                area: regions.column_button(side),
+                side,
+                hidden: self.sizes.is_hidden(side),
+            }),
             search: self.search.as_ref().map(|search| graph::SearchLine {
                 query: search.query(),
                 typing: search.is_typing(),
@@ -887,41 +920,43 @@ impl<W: Workspace> App<W> {
         };
 
         panels::topbar::render(frame, regions.top_bar, root, snapshot.last_push(), &theme);
-        panels::status::render(
-            frame,
-            regions.status,
-            focused(Panel::Status),
-            snapshot,
-            self.now,
-            &theme,
-        );
-        branches::render(
-            frame,
-            regions.branches,
-            focused(Panel::Branches),
-            snapshot,
-            &branches::rows(snapshot),
-            cursors.branches,
-            &theme,
-        );
-        versions::render(
-            frame,
-            regions.versions,
-            focused(Panel::Versions),
-            &self.versions,
-            cursors.versions,
-            self.now,
-            &theme,
-        );
-        panels::files::render(
-            frame,
-            regions.files,
-            focused(Panel::Files),
-            details,
-            commit,
-            cursors.files,
-            &theme,
-        );
+        if !self.sizes.is_hidden(Side::Left) {
+            panels::status::render(
+                frame,
+                regions.status,
+                focused(Panel::Status),
+                snapshot,
+                self.now,
+                &theme,
+            );
+            branches::render(
+                frame,
+                regions.branches,
+                focused(Panel::Branches),
+                snapshot,
+                &branches::rows(snapshot),
+                cursors.branches,
+                &theme,
+            );
+            versions::render(
+                frame,
+                regions.versions,
+                focused(Panel::Versions),
+                &self.versions,
+                cursors.versions,
+                self.now,
+                &theme,
+            );
+            panels::files::render(
+                frame,
+                regions.files,
+                focused(Panel::Files),
+                details,
+                commit,
+                cursors.files,
+                &theme,
+            );
+        }
         graph::render(
             frame,
             regions.graph,
@@ -931,17 +966,19 @@ impl<W: Workspace> App<W> {
             &theme,
         );
         panels::commands::render(frame, regions.commands, &theme);
-        explorer::render(
-            frame,
-            regions.explorer,
-            focused(Panel::Explorer),
-            &root_name,
-            details,
-            &self.tree,
-            commit,
-            cursors.explorer,
-            &theme,
-        );
+        if !self.sizes.is_hidden(Side::Right) {
+            explorer::render(
+                frame,
+                regions.explorer,
+                focused(Panel::Explorer),
+                &root_name,
+                details,
+                &self.tree,
+                commit,
+                cursors.explorer,
+                &theme,
+            );
+        }
         let keys = if self.is_typing() {
             Keys::Typing
         } else {
@@ -971,6 +1008,7 @@ fn checked_out(snapshot: &Snapshot) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::tui::layout::Side;
     use crate::app::testing::{
         FakeRepository, FakeWorkspace, commit, hash, local, sample_repository, tag,
     };
@@ -1330,6 +1368,8 @@ mod tests {
             branches: 8,
             versions: 5,
             commands: 9,
+            hide_left: false,
+            hide_right: false,
         };
         let mut app = App::new(workspace(), repository(), NOW, sizes).unwrap();
 
@@ -1428,6 +1468,271 @@ mod tests {
         draw(&mut app);
 
         assert_eq!(*app.regions(), before);
+    }
+
+    /// The glyph of the button that hides or shows the column on `side`.
+    fn button(terminal: &Terminal<TestBackend>, regions: &Regions, side: Side) -> String {
+        let area = regions.column_button(side);
+        terminal.backend().buffer()[(area.x + 1, area.y)]
+            .symbol()
+            .to_owned()
+    }
+
+    #[test]
+    fn left_bracket_hides_the_left_column_and_shows_it_again() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+
+        press(&mut app, KeyCode::Char('['));
+        let terminal = draw(&mut app);
+
+        for panel in [
+            Panel::Status,
+            Panel::Branches,
+            Panel::Versions,
+            Panel::Files,
+        ] {
+            assert_hidden(&terminal, &panel.title());
+            assert!(app.regions().of(panel).is_empty());
+        }
+        assert_hidden(&terminal, "branch  develop");
+        let graph = app.regions().graph;
+        assert_eq!(graph.x, 0);
+        assert_eq!(graph.width, before.status.width + before.graph.width);
+        assert_eq!(find(&terminal, "[0] Graph").unwrap().y, graph.y);
+        assert_eq!(app.regions().explorer, before.explorer);
+        assert_shown(&terminal, "[5] Explorer");
+
+        press(&mut app, KeyCode::Char('['));
+        let terminal = draw(&mut app);
+        assert_eq!(*app.regions(), before);
+        assert_shown(&terminal, "branch  develop");
+    }
+
+    #[test]
+    fn right_bracket_hides_the_right_column_and_shows_it_again() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+
+        press(&mut app, KeyCode::Char(']'));
+        let terminal = draw(&mut app);
+
+        assert_hidden(&terminal, "[5] Explorer");
+        assert_hidden(&terminal, "1 changed in d2");
+        assert!(app.regions().explorer.is_empty());
+        let graph = app.regions().graph;
+        assert_eq!(graph.right(), 140);
+        assert_eq!(graph.width, before.graph.width + before.explorer.width);
+        assert_eq!(app.regions().status, before.status);
+        assert_shown(&terminal, "[1] Status");
+
+        press(&mut app, KeyCode::Char(']'));
+        draw(&mut app);
+        assert_eq!(*app.regions(), before);
+    }
+
+    #[test]
+    fn buttons_on_the_graph_border_hide_and_show_the_columns() {
+        let mut app = app();
+        let terminal = draw(&mut app);
+        let before = *app.regions();
+        assert_eq!(button(&terminal, &before, Side::Left), "«");
+        assert_eq!(button(&terminal, &before, Side::Right), "»");
+        // Each button is at the end of the border next to its column.
+        let left = find(&terminal, "«").unwrap();
+        let right = find(&terminal, "»").unwrap();
+        assert_eq!((left.x, left.y), (before.graph.x + 2, before.graph.y));
+        assert_eq!(
+            (right.x, right.y),
+            (before.graph.right() - 3, before.graph.y)
+        );
+
+        left_click(&mut app, left.x, left.y);
+        let terminal = draw(&mut app);
+        let regions = *app.regions();
+        assert!(regions.status.is_empty());
+        assert_eq!(regions.graph.x, 0);
+        assert_eq!(button(&terminal, &regions, Side::Left), "»");
+        assert_eq!(app.focus(), Panel::Graph, "a button is not a panel");
+
+        left_click(&mut app, right.x, right.y);
+        let terminal = draw(&mut app);
+        let regions = *app.regions();
+        assert!(regions.explorer.is_empty());
+        assert_eq!(button(&terminal, &regions, Side::Right), "«");
+
+        // The buttons moved with the borders of the graph.
+        for side in [Side::Left, Side::Right] {
+            let at = app.regions().column_button(side);
+            left_click(&mut app, at.x, at.y);
+        }
+        draw(&mut app);
+        assert_eq!(*app.regions(), before);
+    }
+
+    #[test]
+    fn clicking_a_button_starts_no_drag_and_selects_nothing() {
+        let mut app = app();
+        draw(&mut app);
+        let at = app.regions().column_button(Side::Right);
+
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), at.x, at.y));
+        app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 60, 12));
+        app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 60, 12));
+        draw(&mut app);
+
+        assert_eq!(app.regions().status.width, 41);
+        assert_eq!(app.selected(), 0);
+        assert!(app.sizes().proportional);
+    }
+
+    #[test]
+    fn border_of_a_hidden_column_cannot_be_dragged() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('['));
+        press(&mut app, KeyCode::Char(']'));
+        draw(&mut app);
+        let before = (*app.regions(), app.sizes());
+
+        // Where the borders of the graph are now: the edges of the screen.
+        for edge in [0, 139] {
+            app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), edge, 10));
+            app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 70, 10));
+            app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 70, 10));
+        }
+        draw(&mut app);
+
+        assert_eq!((*app.regions(), app.sizes()), before);
+    }
+
+    #[test]
+    fn border_of_the_column_that_is_still_shown_can_be_dragged() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('['));
+        draw(&mut app);
+        let border = app.regions().graph.right() - 1;
+
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), border, 10));
+        app.mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border - 10,
+            10,
+        ));
+        draw(&mut app);
+
+        assert_eq!(app.regions().explorer.x, border - 10);
+        assert_eq!(app.regions().graph, Rect::new(0, 1, border - 10, 31));
+    }
+
+    #[test]
+    fn focus_moves_to_the_graph_when_the_focused_panel_is_hidden() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Explorer));
+
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(app.focus(), Panel::Explorer, "its column is still shown");
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.focus(), Panel::Graph);
+
+        press(&mut app, KeyCode::Char('['));
+        app.update(Action::Focus(Panel::Versions));
+        press(&mut app, KeyCode::Char('['));
+        assert_eq!(app.focus(), Panel::Graph);
+        let terminal = draw(&mut app);
+        let title = find(&terminal, "[0] Graph").unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[title].fg,
+            Theme::default().accent
+        );
+    }
+
+    #[test]
+    fn hidden_panel_cannot_take_the_focus() {
+        let mut app = app();
+        let status = find(&draw(&mut app), "branch  develop").unwrap();
+        press(&mut app, KeyCode::Char('['));
+        draw(&mut app);
+
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.focus(), Panel::Graph);
+        // Tab goes around the panels that are on screen.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus(), Panel::Explorer);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.focus(), Panel::Graph);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.focus(), Panel::Explorer);
+
+        // Where Status was, the graph is now.
+        left_click(&mut app, status.x, status.y);
+        assert_eq!(app.focus(), Panel::Graph);
+    }
+
+    #[test]
+    fn hidden_columns_are_remembered_with_the_sizes() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char(']'));
+        draw(&mut app);
+        let saved = app.sizes().to_text();
+        assert!(
+            saved.contains("hide_left=false\nhide_right=true\n"),
+            "{saved}"
+        );
+
+        // Another session reads what this one saved.
+        let mut next = App::new(workspace(), repository(), NOW, Sizes::from_text(&saved)).unwrap();
+        let terminal = draw(&mut next);
+
+        assert_eq!(next.regions(), app.regions());
+        assert_hidden(&terminal, "[5] Explorer");
+        press(&mut next, KeyCode::Char(']'));
+        assert_shown(&draw(&mut next), "[5] Explorer");
+    }
+
+    #[test]
+    fn resizing_with_a_column_hidden_changes_only_what_is_shown() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+        press(&mut app, KeyCode::Char(']'));
+
+        app.update(Action::Resize(layout::Resize::Wider));
+        app.update(Action::Focus(Panel::Status));
+        app.update(Action::Resize(layout::Resize::Taller));
+        press(&mut app, KeyCode::Char(']'));
+        draw(&mut app);
+
+        let after = app.regions();
+        assert_eq!(after.status.width, before.status.width - 1);
+        assert_eq!(after.status.height, before.status.height + 1);
+        assert_eq!(after.explorer.width, before.explorer.width);
+    }
+
+    #[test]
+    fn column_keys_wait_behind_the_list_of_projects_and_are_text_in_a_search() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+
+        app.update(Action::OpenProjects);
+        press(&mut app, KeyCode::Char('['));
+        let button = before.column_button(Side::Right);
+        left_click(&mut app, button.x, button.y);
+        assert!(!app.is_choosing_project(), "the click closed the list");
+        type_text(&mut app, "/[]");
+        let terminal = draw(&mut app);
+
+        assert_eq!(*app.regions(), before);
+        assert_shown(&terminal, "/[]");
+    }
+
+    #[test]
+    fn key_bar_names_the_keys_that_hide_the_columns() {
+        let bar = rows(&draw_sized(&mut app(), 264, 40)).pop().unwrap();
+
+        assert!(bar.contains("[/] side columns"), "{bar}");
     }
 
     #[test]

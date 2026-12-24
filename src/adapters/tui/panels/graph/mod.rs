@@ -6,7 +6,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{Panel, bordered, draw_rows, fit, rows_area, short, spread};
+use super::{Panel, bordered_after, draw_rows, fit, rows_area, short, spread};
+use crate::adapters::tui::layout::Side;
 use crate::adapters::tui::theme::Theme;
 use crate::app::{LabelKind, Snapshot, age};
 
@@ -29,8 +30,32 @@ pub struct View<'a> {
     pub truncated: bool,
     /// Why the repository could not be read again, shown on the bottom line.
     pub notice: Option<&'a str>,
+    /// The buttons on the top border that hide or show the side columns.
+    pub buttons: [Button; 2],
     /// The search, which takes the bottom line while there is one.
     pub search: Option<SearchLine<'a>>,
+}
+
+/// A button on the top border of the graph, at the end next to the column
+/// it hides or shows.
+#[derive(Debug, Clone, Copy)]
+pub struct Button {
+    /// Where it is drawn, which is also where a click reaches it. Empty
+    /// when the border has no room for it.
+    pub area: Rect,
+    pub side: Side,
+    /// True while its column is hidden: the arrow then points back in.
+    pub hidden: bool,
+}
+
+impl Button {
+    /// An arrow pointing the way the border of the column would move.
+    fn arrow(self) -> &'static str {
+        match (self.side, self.hidden) {
+            (Side::Left, false) | (Side::Right, true) => "«",
+            (Side::Left, true) | (Side::Right, false) => "»",
+        }
+    }
 }
 
 /// A search as the bottom line shows it.
@@ -58,9 +83,18 @@ pub fn render(
     view: View<'_>,
     theme: &Theme,
 ) {
-    let block = bordered(Panel::Graph.title(), focused, theme);
+    // The title starts after the button at the left end of the border.
+    let [left, right] = view.buttons;
+    let block = bordered_after(left.area.width, Panel::Graph.title(), focused, theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    for button in [left, right] {
+        let arrow = Line::styled(
+            format!(" {} ", button.arrow()),
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+        );
+        frame.render_widget(arrow, button.area);
+    }
     if inner.height == 0 {
         return;
     }
