@@ -11,7 +11,7 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
 | `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it |
-| `Space` | Open or close the folder under the cursor of the Explorer |
+| `Space` | Open or close the folder under the cursor of the Explorer; on an `N unchanged files` row, list those files |
 | `l`, `Right` | Open the folder under the cursor of the Explorer |
 | `h`, `Left` | Close the folder under the cursor of the Explorer |
 | `0` | Focus Graph |
@@ -102,7 +102,9 @@ cursor; `l` opens it and `h` closes it.
 
 When the whole tree does not fit, the unchanged files of each folder are
 folded into one `N unchanged files` row. A folder opened by hand is the
-exception: it lists every file it holds.
+exception: it lists every file it holds. `Enter`, `Space` or a click on an
+`N unchanged files` row lists those files, and counts as opening their folder
+by hand.
 
 What is opened or closed by hand is remembered per project until gitfork
 closes, and stays that way when another commit is selected.
@@ -118,6 +120,7 @@ closes, and stays that way when another commit is selected.
 | Click anywhere while a search is typed | Also stop typing, keeping the search |
 | Click a row of a list | Move the cursor of that panel to it |
 | Click a folder in the Explorer | Open or close it |
+| Click an `N unchanged files` row | List those files |
 | Wheel over the graph | Move the selected commit three at a time |
 | Wheel over a list | Scroll it three rows; the cursor follows only to stay in view |
 

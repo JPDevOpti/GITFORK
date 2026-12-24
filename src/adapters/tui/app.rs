@@ -397,12 +397,14 @@ impl<W: Workspace> App<W> {
                     return;
                 };
                 match line.kind {
-                    TreeLineKind::Directory { .. } => self.set_folder(None),
+                    TreeLineKind::Directory { .. } | TreeLineKind::Unchanged => {
+                        self.set_folder(None);
+                    }
                     TreeLineKind::File { change: Some(_) } => {
                         let path = line.path.clone();
                         self.open_file(&path);
                     }
-                    TreeLineKind::File { change: None } | TreeLineKind::Unchanged => {}
+                    TreeLineKind::File { change: None } => {}
                 }
             }
             Panel::Graph | Panel::Status => {}
@@ -418,13 +420,18 @@ impl<W: Workspace> App<W> {
         let Some(line) = self.tree.get(self.cursors.explorer.row) else {
             return;
         };
-        let TreeLineKind::Directory { expanded, .. } = line.kind else {
-            return;
+        let open = match line.kind {
+            TreeLineKind::Directory { expanded, .. } => open.unwrap_or(!expanded),
+            // Flipping the row of the unchanged files lists them, which is
+            // what opening their folder by hand does. The row is then gone,
+            // so there is nothing for the keys that only open or close.
+            TreeLineKind::Unchanged if open.is_none() => true,
+            TreeLineKind::Unchanged | TreeLineKind::File { .. } => return,
         };
         self.folds
             .entry(self.repository.root().to_path_buf())
             .or_default()
-            .set(&line.path, open.unwrap_or(!expanded));
+            .set(&line.path, open);
         self.sync_tree();
     }
 
@@ -1989,6 +1996,90 @@ mod tests {
         assert_shown(&terminal, "│ └ f49.rs");
         assert_shown(&terminal, "└ 2 unchanged files");
         assert_hidden(&terminal, "b.rs");
+    }
+
+    /// The sample repository with sixty more files at the root and forty in
+    /// `src/`, none of them changed, at `d2` and at `d1`: too many to list.
+    fn crowded_tree() -> FakeRepository {
+        let mut repository = repository();
+        let mut files = repository.files[&hash("d2")].clone();
+        files.extend((0..60).map(|number| PathBuf::from(format!("note-{number:02}.txt"))));
+        files.extend((0..40).map(|number| PathBuf::from(format!("src/part-{number:02}.rs"))));
+        repository.files.insert(hash("d1"), files.clone());
+        repository.files.insert(hash("d2"), files);
+        repository
+    }
+
+    #[test]
+    fn enter_space_or_a_click_on_the_unchanged_files_row_lists_those_files() {
+        type Open = fn(&mut App<FakeWorkspace>, Position);
+        let ways: [Open; 3] = [
+            |app, _| app.update(Action::Confirm),
+            |app, _| app.update(Action::ToggleFolder),
+            |app, at| left_click(app, at.x, at.y),
+        ];
+
+        for open in ways {
+            let mut app = app_of(crowded_tree());
+            app.update(Action::Focus(Panel::Explorer));
+            app.update(Action::SelectLast);
+            let terminal = draw(&mut app);
+            assert!(is_highlighted(&terminal, "└ 61 unchanged files"));
+            assert_shown(&terminal, "│ └ 41 unchanged files");
+            assert_hidden(&terminal, "note-00.txt");
+            let row = find(&terminal, "└ 61 unchanged files").unwrap();
+
+            open(&mut app, row);
+            let terminal = draw(&mut app);
+
+            // The first of the files takes the place of the row.
+            assert!(is_highlighted(&terminal, "├ README.md"));
+            assert_shown(&terminal, "├ note-00.txt");
+            assert_hidden(&terminal, "61 unchanged files");
+            // The files of `src/` were not asked for.
+            assert_shown(&terminal, "│ └ 41 unchanged files");
+        }
+    }
+
+    #[test]
+    fn unchanged_files_listed_by_hand_stay_listed_like_a_folder_opened_by_hand() {
+        let mut app = app_of(crowded_tree());
+        app.update(Action::Focus(Panel::Explorer));
+        // `src/`, `graph/`, `lane.rs`, then the unchanged files of `src/`.
+        for _ in 0..4 {
+            app.update(Action::SelectNext);
+        }
+        assert!(is_highlighted(&draw(&mut app), "│ └ 41 unchanged files"));
+
+        app.update(Action::Confirm);
+        assert!(is_highlighted(&draw(&mut app), "│ ├ main.rs"));
+
+        // `d1` changed nothing: `src/` would close, but it was opened by hand.
+        go_to_commit(&mut app, 1);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "0 changed in d1");
+        assert_shown(&terminal, "│ ├ part-00.rs");
+        assert_shown(&terminal, "├ ▾ src/");
+
+        // Closing the folder by hand is still possible afterwards.
+        app.update(Action::SelectFirst);
+        app.update(Action::SelectNext);
+        app.update(Action::CloseFolder);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "├ ▸ src/");
+        assert_hidden(&terminal, "part-00.rs");
+    }
+
+    #[test]
+    fn h_and_l_do_nothing_on_the_unchanged_files_row() {
+        let mut app = app_of(crowded_tree());
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::SelectLast);
+
+        app.update(Action::OpenFolder);
+        app.update(Action::CloseFolder);
+
+        assert!(is_highlighted(&draw(&mut app), "└ 61 unchanged files"));
     }
 
     /// A commit made from another terminal on top of the checked-out one.

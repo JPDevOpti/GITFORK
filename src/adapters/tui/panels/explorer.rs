@@ -51,6 +51,8 @@ pub enum TreeLineKind {
 
 /// Folders the user opened or closed by hand, by their path from the root of
 /// the project. A folder that is not here is open when it holds a change.
+/// The root goes by the empty path: it is always open, and "opened by hand"
+/// once its unchanged files were asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folds {
     by_hand: HashMap<PathBuf, bool>,
@@ -80,7 +82,8 @@ pub fn tree_lines(entries: &[TreeEntry], compact: bool, folds: &Folds) -> Vec<Tr
         folds,
         lines: Vec::new(),
     };
-    walk.directory(entries, "", Path::new(""), false);
+    let root = Path::new("");
+    walk.directory(entries, "", root, folds.choice(root) == Some(true));
     walk.lines
 }
 
@@ -466,6 +469,36 @@ mod tests {
         );
         assert_eq!(lines[5].path, Path::new("src"));
         assert!(!lines[5].is_same_entry(&lines[3]));
+    }
+
+    #[test]
+    fn compact_tree_lists_the_unchanged_files_of_the_root_once_it_is_opened_by_hand() {
+        let files = ["src/a.rs", "src/changed.rs", "LICENSE", "README.md"].map(PathBuf::from);
+        let changes = [FileChange {
+            path: PathBuf::from("src/changed.rs"),
+            kind: ChangeKind::Modified,
+            added_lines: 1,
+            deleted_lines: 0,
+        }];
+        let entries = project_tree(&files, &changes);
+        let mut folds = Folds::default();
+        let folded = tree_lines(&entries, true, &folds);
+        assert_eq!(drawn(&folded)[3], "└ 2 unchanged files");
+        assert_eq!(folded[3].path, Path::new(""));
+
+        // The root has no row of its own: its choice goes by the empty path.
+        folds.set(&folded[3].path, true);
+
+        assert_eq!(
+            drawn(&tree_lines(&entries, true, &folds)),
+            [
+                "├ src/",
+                "│ ├ changed.rs",
+                "│ └ 1 unchanged file",
+                "├ LICENSE",
+                "└ README.md",
+            ]
+        );
     }
 
     #[test]
