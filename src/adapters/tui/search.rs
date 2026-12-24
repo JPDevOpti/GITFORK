@@ -13,13 +13,16 @@ pub struct Search {
     /// to the query.
     typing: bool,
     /// Commit that was selected when the search started, to go back to.
+    /// `None` when it started on the row of the working tree.
     origin: Option<Hash>,
-    /// Positions of the matching commits in the snapshot, in graph order.
+    /// Rows of the graph that list a matching commit, from the top. The row
+    /// of the working tree is not a commit, so it is never one of them.
     matches: Vec<usize>,
 }
 
 impl Search {
-    /// Starts typing an empty query. `origin` is the selected commit.
+    /// Starts typing an empty query. `origin` is the selected commit, if the
+    /// selected row is one.
     pub fn start(origin: Option<Hash>) -> Self {
         Self {
             query: String::new(),
@@ -68,25 +71,25 @@ impl Search {
                 .iter()
                 .enumerate()
                 .filter(|(_, commit)| is_match(commit, snapshot.labels(&commit.hash), &query))
-                .map(|(position, _)| position)
+                .map(|(position, _)| snapshot.row_of(position))
                 .collect()
         };
     }
 
-    /// The first matching commit from the top of the graph.
+    /// Row of the first matching commit from the top of the graph.
     pub fn first(&self) -> Option<usize> {
         self.matches.first().copied()
     }
 
-    /// The match after the commit at `selected`, going back to the first one
-    /// after the last.
+    /// The match after the row `selected`, going back to the first one after
+    /// the last.
     pub fn next(&self, selected: usize) -> Option<usize> {
         let after = self.matches.iter().find(|position| **position > selected);
         after.or(self.matches.first()).copied()
     }
 
-    /// The match before the commit at `selected`, going on to the last one
-    /// before the first.
+    /// The match before the row `selected`, going on to the last one before
+    /// the first.
     pub fn previous(&self, selected: usize) -> Option<usize> {
         let before = self
             .matches
@@ -96,8 +99,8 @@ impl Search {
         before.or(self.matches.last()).copied()
     }
 
-    /// What the bottom line says about the matches when the commit at
-    /// `selected` is the selected one. Empty until something is typed.
+    /// What the bottom line says about the matches when the row `selected`
+    /// is the selected one. Empty until something is typed.
     pub fn status(&self, selected: usize) -> String {
         let count = self.matches.len();
         if self.query.is_empty() {
@@ -130,6 +133,7 @@ fn is_match(commit: &Commit, labels: &[Label], query: &str) -> bool {
 mod tests {
     use super::*;
     use crate::app::testing::{hash, sample_repository};
+    use crate::domain::{ChangeKind, FileChange};
 
     fn snapshot() -> Snapshot {
         let mut repository = sample_repository();
@@ -235,6 +239,29 @@ mod tests {
 
         search.push('x', &snapshot);
         assert_eq!(search.status(0), "no match");
+    }
+
+    #[test]
+    fn matches_are_rows_of_the_graph_below_the_one_of_the_working_tree() {
+        let mut repository = sample_repository();
+        repository.working_changes = vec![FileChange {
+            path: "commit jp.txt".into(),
+            kind: ChangeKind::Untracked,
+            added_lines: 0,
+            deleted_lines: 0,
+        }];
+        let snapshot = Snapshot::load(&repository, 100).unwrap();
+        let mut search = Search::start(None);
+
+        search.push('j', &snapshot);
+        search.push('p', &snapshot);
+
+        // The commits of `jp` are the first, third and fifth.
+        assert_eq!(search.matches, [1, 3, 5]);
+        assert_eq!(search.next(0), Some(1));
+        assert_eq!(search.previous(0), Some(5));
+        assert_eq!(search.status(0), "3 matches");
+        assert_eq!(search.status(1), "match 1 of 3");
     }
 
     #[test]

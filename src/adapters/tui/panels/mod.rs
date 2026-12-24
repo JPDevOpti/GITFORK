@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
 
 use super::theme::Theme;
-use crate::domain::Hash;
+use crate::domain::{ChangeKind, FileChange, Hash};
 
 /// The panels that can take keyboard focus, numbered as on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +124,25 @@ pub fn with_position(
     block.title_bottom(Line::from(format!(" {}/{len} ", position + 1)).right_aligned())
 }
 
+/// How many files of each kind `changes` holds, such as
+/// `3 modified · 1 untracked`. A kind without files is left out.
+pub fn change_counts(changes: &[FileChange]) -> String {
+    let kinds = [
+        (ChangeKind::Added, "added"),
+        (ChangeKind::Modified, "modified"),
+        (ChangeKind::Deleted, "deleted"),
+        (ChangeKind::Untracked, "untracked"),
+    ];
+    let counts: Vec<String> = kinds
+        .into_iter()
+        .filter_map(|(kind, name)| {
+            let files = changes.iter().filter(|change| change.kind == kind).count();
+            (files > 0).then(|| format!("{files} {name}"))
+        })
+        .collect();
+    counts.join(" · ")
+}
+
 /// First seven characters of a hash, the way git abbreviates it.
 pub fn short(hash: &Hash) -> &str {
     hash.0.get(..7).unwrap_or(&hash.0)
@@ -217,6 +236,32 @@ mod tests {
     fn title_shows_the_number_and_the_label() {
         assert_eq!(Panel::Graph.title(), "[0] Graph");
         assert_eq!(Panel::Files.title(), "[4] Files changed");
+    }
+
+    #[test]
+    fn change_counts_name_each_kind_that_has_files() {
+        let change = |kind| FileChange {
+            path: "file".into(),
+            kind,
+            added_lines: 0,
+            deleted_lines: 0,
+        };
+        let modified = [ChangeKind::Modified; 3].map(change);
+        let every_kind = [
+            ChangeKind::Untracked,
+            ChangeKind::Deleted,
+            ChangeKind::Modified,
+            ChangeKind::Untracked,
+            ChangeKind::Added,
+        ]
+        .map(change);
+
+        assert_eq!(change_counts(&modified), "3 modified");
+        assert_eq!(
+            change_counts(&every_kind),
+            "1 added · 1 modified · 1 deleted · 2 untracked"
+        );
+        assert_eq!(change_counts(&[]), "");
     }
 
     #[test]

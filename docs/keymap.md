@@ -39,7 +39,7 @@ The movement keys act on the focused panel.
 
 | Focused panel | What moves |
 |---------------|------------|
-| Graph | The selected commit; next is the older one |
+| Graph | The selected row; next is the older commit |
 | Branches, Versions, Files changed, Explorer | The cursor row; the list scrolls to keep it in view |
 | Status | Nothing |
 
@@ -55,6 +55,28 @@ Nothing is shown while the whole list fits.
 `Enter` on a branch or a version selects its commit in the graph, when that
 commit is among the loaded ones. On the first row of Versions it selects the
 checked-out commit. On a file it does nothing yet.
+
+## Working tree
+
+While the working tree differs from the checked-out commit, the graph starts
+with one more row, above the newest commit:
+
+```text
+○   // WIP · 3 modified · 1 untracked
+```
+
+It counts the uncommitted files of each kind: added, modified, deleted and
+untracked. Staged and unstaged changes count alike, and ignored files never
+appear. The node is hollow and sits on the lane of the checked-out commit. The
+Status panel shows the same counts on its `changes` line, or `clean`.
+
+The row is selected like a commit: move up to it from the first commit, or
+click it. Files changed and Explorer then show the uncommitted files, with `?`
+for the ones git does not know yet, on the tree of the checked-out commit. The
+bottom line of the graph says `working tree` instead of a position.
+
+gitfork still starts on the checked-out commit. The row is never a match of a
+search.
 
 ## Search
 
@@ -96,8 +118,11 @@ checks the repository every 2 seconds, and reads it again when the checked-out
 commit, the branches or the tags differ from what is shown. A commit made
 from another terminal shows up without pressing anything.
 
-A reload keeps the selected commit. If that commit no longer exists, the
-checked-out one is selected. If the repository cannot be read, what was shown
+A reload keeps the selected commit, also when the row of the working tree
+appears or disappears above it. If that commit no longer exists, the
+checked-out one is selected. The row of the working tree stays selected while
+there are uncommitted changes; once the working tree is clean, the checked-out
+commit is selected. If the repository cannot be read, what was shown
 stays and the bottom line of the graph says why.
 
 ## Explorer folders
@@ -138,12 +163,12 @@ the column comes back as wide as it was.
 | Click `«` or `»` on the top border of the graph | Hide or show the column at that end |
 | Drag a border between two panels | Resize the panels on both sides |
 | Click inside a panel | Focus it |
-| Click a commit in the graph | Select it |
+| Click a commit or the `// WIP` row in the graph | Select it |
 | Click anywhere while a search is typed | Also stop typing, keeping the search |
 | Click a row of a list | Move the cursor of that panel to it |
 | Click a folder in the Explorer | Open or close it |
 | Click an `N unchanged files` row | List those files |
-| Wheel over the graph | Move the selected commit three at a time |
+| Wheel over the graph | Move the selected row three at a time |
 | Wheel over a list | Scroll it three rows; the cursor follows only to stay in view |
 
 A border is shared by the panels on both sides, so pressing on it always
@@ -176,7 +201,7 @@ variable is not set, and read at start:
 proportional=true
 left=78
 right=46
-status=5
+status=6
 branches=12
 versions=6
 commands=7

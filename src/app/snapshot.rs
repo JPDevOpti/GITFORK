@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::app::ports::{Repository, RepositoryError};
-use crate::domain::{Branch, BranchKind, Commit, Hash, Tag};
+use crate::domain::{Branch, BranchKind, Commit, FileChange, Hash, Tag};
 use crate::graph::{self, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub struct Versions {
 }
 
 /// Everything read from the repository at one point in time, already ordered
-/// and laid out for display.
+/// and laid out for display: the working tree and the history.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub head: Option<Hash>,
@@ -64,6 +64,9 @@ pub struct Snapshot {
     pub rows: Vec<Row>,
     pub branches: Vec<Branch>,
     pub tags: Vec<Tag>,
+    /// Files whose working tree state differs from the checked-out commit,
+    /// sorted by path. Empty when the working tree is clean.
+    pub working: Vec<FileChange>,
     index: HashMap<Hash, usize>,
     labels: HashMap<Hash, Vec<Label>>,
 }
@@ -110,9 +113,41 @@ impl Snapshot {
             rows,
             branches,
             tags,
+            working: repository.working_changes()?,
             index,
             labels,
         })
+    }
+
+    /// Row of the graph that stands for the working tree: the first one,
+    /// while there are uncommitted changes. `None` when it is clean.
+    pub fn working_row(&self) -> Option<usize> {
+        (!self.working.is_empty()).then_some(0)
+    }
+
+    /// Rows the graph lists above its first commit. Whatever turns a row of
+    /// the graph into a commit, or back, goes through `row_of` and
+    /// `commit_at`, which are the only ones to count them.
+    fn rows_above_commits(&self) -> usize {
+        self.working_row().map_or(0, |row| row + 1)
+    }
+
+    /// Rows the graph lists: the working tree while it has changes, then one
+    /// per commit.
+    pub fn row_count(&self) -> usize {
+        self.rows_above_commits() + self.commits.len()
+    }
+
+    /// Row of the graph that lists the commit at `position`.
+    pub fn row_of(&self, position: usize) -> usize {
+        self.rows_above_commits() + position
+    }
+
+    /// Position of the commit that `row` of the graph lists. `None` for the
+    /// row of the working tree and past the last row.
+    pub fn commit_at(&self, row: usize) -> Option<usize> {
+        row.checked_sub(self.rows_above_commits())
+            .filter(|position| *position < self.commits.len())
     }
 
     pub fn commit(&self, hash: &Hash) -> Option<&Commit> {
@@ -254,6 +289,7 @@ mod tests {
     use crate::app::testing::{
         FakeRepository, commit, hash, local, remote, sample_repository, tag,
     };
+    use crate::domain::ChangeKind;
     use crate::graph::Lane;
 
     fn load(repository: &FakeRepository) -> Snapshot {
@@ -281,6 +317,61 @@ mod tests {
         assert_eq!(snapshot.index_of(&hash("main")), Some(1));
         assert_eq!(snapshot.commit(&hash("base")).unwrap().timestamp, 900);
         assert_eq!(snapshot.commit(&hash("missing")), None);
+    }
+
+    fn modified(path: &str) -> FileChange {
+        FileChange {
+            path: path.into(),
+            kind: ChangeKind::Modified,
+            added_lines: 1,
+            deleted_lines: 0,
+        }
+    }
+
+    #[test]
+    fn clean_working_tree_lists_one_row_per_commit() {
+        let snapshot = load(&sample_repository());
+
+        assert!(snapshot.working.is_empty());
+        assert_eq!(snapshot.working_row(), None);
+        assert_eq!(snapshot.row_count(), 5);
+        assert_eq!(snapshot.row_of(0), 0);
+        assert_eq!(snapshot.commit_at(0), Some(0));
+        assert_eq!(snapshot.commit_at(4), Some(4));
+        assert_eq!(snapshot.commit_at(5), None);
+    }
+
+    #[test]
+    fn uncommitted_changes_put_the_working_tree_on_a_row_above_the_commits() {
+        let mut repository = sample_repository();
+        repository.working_changes = vec![modified("README.md")];
+
+        let snapshot = load(&repository);
+
+        assert_eq!(snapshot.working, [modified("README.md")]);
+        assert_eq!(snapshot.working_row(), Some(0));
+        assert_eq!(snapshot.row_count(), 6);
+        assert_eq!(snapshot.row_of(0), 1);
+        assert_eq!(snapshot.row_of(4), 5);
+        assert_eq!(snapshot.commit_at(0), None);
+        assert_eq!(snapshot.commit_at(1), Some(0));
+        assert_eq!(snapshot.commit_at(5), Some(4));
+        assert_eq!(snapshot.commit_at(6), None);
+    }
+
+    #[test]
+    fn repository_without_commits_still_lists_its_uncommitted_changes() {
+        let repository = FakeRepository {
+            working_changes: vec![modified("README.md")],
+            ..FakeRepository::default()
+        };
+
+        let snapshot = load(&repository);
+
+        assert_eq!(snapshot.row_count(), 1);
+        assert_eq!(snapshot.working_row(), Some(0));
+        assert_eq!(snapshot.commit_at(0), None);
+        assert_eq!(snapshot.commit_at(1), None);
     }
 
     #[test]

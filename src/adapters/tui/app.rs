@@ -23,7 +23,7 @@ use super::search::Search;
 use super::theme::Theme;
 use crate::app::ports::{Repository, RepositoryError, Workspace};
 use crate::app::{Snapshot, Versions};
-use crate::domain::Hash;
+use crate::domain::{Commit, Hash};
 
 /// Commits loaded at start. Older history is loaded when the selection
 /// reaches the last of them.
@@ -86,12 +86,14 @@ pub struct App<W: Workspace> {
     checked_at: Option<Instant>,
     /// Why the last reload failed. What was shown before it stays on screen.
     notice: Option<String>,
+    /// Row of the graph that is selected and first row it draws. A row is a
+    /// commit or the working tree: `Snapshot::commit_at` tells which.
     selected: usize,
     scroll: usize,
-    /// Commits the graph showed the last time it was drawn; one page.
+    /// Rows the graph showed the last time it was drawn; one page.
     page: usize,
     details: Option<Details>,
-    /// Rows the Explorer lists for the commit `details` belongs to.
+    /// Rows the Explorer lists for the row of the graph `details` belongs to.
     tree: Vec<TreeLine>,
     /// Folders of the Explorer opened or closed by hand, per project root.
     /// They are kept from commit to commit until gitfork closes.
@@ -176,16 +178,23 @@ impl<W: Workspace> App<W> {
         self.running
     }
 
-    /// Position of the selected commit in the snapshot.
+    /// Row of the graph that is selected. It is the position of a commit in
+    /// the snapshot unless the working tree has a row above the commits.
     pub fn selected(&self) -> usize {
         self.selected
     }
 
-    /// Details of the selected commit, once `refresh` has loaded them.
+    /// The commit on the selected row; `None` on the row of the working tree.
+    fn selected_commit(&self) -> Option<&Commit> {
+        let position = self.snapshot.commit_at(self.selected)?;
+        Some(&self.snapshot.commits[position])
+    }
+
+    /// Details of the selected row, once `refresh` has loaded them.
     pub fn details(&self) -> Option<&Details> {
         self.details
             .as_ref()
-            .filter(|details| details.commit == self.selected)
+            .filter(|details| details.row == self.selected)
     }
 
     /// A key press: translated by the keymap, then applied by `update`.
@@ -270,11 +279,11 @@ impl<W: Workspace> App<W> {
         }
     }
 
-    /// Starts typing a search from the selected commit. The matches are in
-    /// the graph, so the focus goes there.
+    /// Starts typing a search from the selected row. The matches are in the
+    /// graph, so the focus goes there.
     fn start_search(&mut self) {
-        let origin = self.snapshot.commits.get(self.selected);
-        self.search = Some(Search::start(origin.map(|commit| commit.hash.clone())));
+        let origin = self.selected_commit().map(|commit| commit.hash.clone());
+        self.search = Some(Search::start(origin));
         self.focus = Panel::Graph;
     }
 
@@ -297,17 +306,30 @@ impl<W: Workspace> App<W> {
             _ => return,
         }
         match search.first() {
-            Some(position) => self.selected = position,
+            Some(row) => self.selected = row,
             None => self.select_search_origin(),
         }
     }
 
-    /// Selects the commit the search started on, when it is still loaded.
+    /// Selects the row the search started on, when it is still there: its
+    /// commit, or the working tree.
     fn select_search_origin(&mut self) {
-        let origin = self.search.as_ref().and_then(Search::origin);
-        if let Some(position) = origin.and_then(|hash| self.snapshot.index_of(hash)) {
-            self.selected = position;
+        let Some(search) = &self.search else {
+            return;
+        };
+        let row = match search.origin() {
+            Some(hash) => self.row_of_commit(hash),
+            None => self.snapshot.working_row(),
+        };
+        if let Some(row) = row {
+            self.selected = row;
         }
+    }
+
+    /// Row of the graph that lists the commit `hash`, when it is loaded.
+    fn row_of_commit(&self, hash: &Hash) -> Option<usize> {
+        let position = self.snapshot.index_of(hash)?;
+        Some(self.snapshot.row_of(position))
     }
 
     /// Ends the typing where the selection is. The query stays to move
@@ -320,31 +342,31 @@ impl<W: Workspace> App<W> {
         }
     }
 
-    /// Goes to the match `pick` finds from the selected commit, if a search
-    /// was kept.
+    /// Goes to the match `pick` finds from the selected row, if a search was
+    /// kept.
     fn go_to_match(&mut self, pick: fn(&Search, usize) -> Option<usize>) {
         let found = self.search.as_ref().and_then(|s| pick(s, self.selected));
-        if let Some(position) = found {
-            self.selected = position;
+        if let Some(row) = found {
+            self.selected = row;
         }
     }
 
-    /// Moves within the focused panel: the selected commit in the graph, the
+    /// Moves within the focused panel: the selected row in the graph, the
     /// cursor in a panel that lists rows. Status has nothing to move.
     fn move_cursor(&mut self, motion: Motion) {
         let panel = self.focus;
         if panel == Panel::Graph {
-            let mut commits = Cursor {
-                row: self.selected,
-                scroll: self.scroll,
-            };
             // The last commit is the oldest of the whole history, not of
             // what happens to be loaded.
             if matches!(motion, Motion::Last) && self.is_truncated() {
                 self.reload_with(usize::MAX);
             }
-            motion.apply(&mut commits, self.snapshot.commits.len(), self.page);
-            self.selected = commits.row;
+            let mut rows = Cursor {
+                row: self.selected,
+                scroll: self.scroll,
+            };
+            motion.apply(&mut rows, self.snapshot.row_count(), self.page);
+            self.selected = rows.row;
             return;
         }
 
@@ -373,7 +395,7 @@ impl<W: Workspace> App<W> {
     /// Rows the list of `panel` holds.
     fn list_len(&self, panel: Panel) -> usize {
         match panel {
-            Panel::Graph => self.snapshot.commits.len(),
+            Panel::Graph => self.snapshot.row_count(),
             Panel::Status => 0,
             Panel::Branches => branches::rows(&self.snapshot).len(),
             Panel::Versions => versions::row_count(&self.versions),
@@ -460,8 +482,8 @@ impl<W: Workspace> App<W> {
 
     /// Selects `hash` in the graph, when that commit is loaded.
     fn select_commit(&mut self, hash: &Hash) {
-        if let Some(position) = self.snapshot.index_of(hash) {
-            self.selected = position;
+        if let Some(row) = self.row_of_commit(hash) {
+            self.selected = row;
         }
     }
 
@@ -633,12 +655,12 @@ impl<W: Workspace> App<W> {
         let len = self.list_len(panel);
 
         if panel == Panel::Graph {
-            let commits = Cursor {
+            let rows = Cursor {
                 row: self.selected,
                 scroll: self.scroll,
             };
-            if let Some(position) = commits.row_at(offset, len) {
-                self.selected = position;
+            if let Some(row) = rows.row_at(offset, len) {
+                self.selected = row;
             }
             return;
         }
@@ -662,14 +684,14 @@ impl<W: Workspace> App<W> {
         }
     }
 
-    /// The wheel moves the selected commit while it is over the graph, and
-    /// the view of the list while it is over a panel that has one.
+    /// The wheel moves the selected row while it is over the graph, and the
+    /// view of the list while it is over a panel that has one.
     fn wheel(&mut self, at: Position, rows: isize) {
         let Some(panel) = self.regions.panel_at(at) else {
             return;
         };
         if panel == Panel::Graph {
-            let last = self.snapshot.commits.len().saturating_sub(1);
+            let last = self.snapshot.row_count().saturating_sub(1);
             self.selected = self.selected.saturating_add_signed(rows).min(last);
             return;
         }
@@ -683,17 +705,26 @@ impl<W: Workspace> App<W> {
         }
     }
 
-    /// Loads the details of the selected commit unless they are current.
+    /// Loads the details of the selected row unless they are current: the
+    /// files of its commit, or the uncommitted ones on the working tree row.
     pub fn refresh(&mut self) {
         if self.details().is_some() {
             return;
         }
-        if let Some(commit) = self.snapshot.commits.get(self.selected) {
-            self.details = Some(Details::load(&self.repository, self.selected, commit));
-            // Another commit changed other files: its list starts at the top.
-            self.cursors.files = Cursor::default();
-            self.sync_tree();
-        }
+        let (snapshot, row) = (&self.snapshot, self.selected);
+        let details = if let Some(commit) = self.selected_commit() {
+            Details::load(&self.repository, row, commit)
+        } else if snapshot.working_row() == Some(row) {
+            let head = snapshot.head.as_ref();
+            Details::working(&self.repository, row, head, &snapshot.working)
+        } else {
+            // A repository with nothing to select.
+            return;
+        };
+        self.details = Some(details);
+        // Another row changed other files: its list starts at the top.
+        self.cursors.files = Cursor::default();
+        self.sync_tree();
     }
 
     /// Called with the current time whenever no input is waiting. It moves
@@ -755,22 +786,37 @@ impl<W: Workspace> App<W> {
     /// Once the selection reaches the last loaded commit and older ones may
     /// exist, loads twice as many. The selection stays on its commit.
     fn load_older_commits(&mut self) {
-        let commits = self.snapshot.commits.len();
-        if commits > 0 && self.selected + 1 == commits && self.is_truncated() {
+        let last = self.snapshot.commits.len().checked_sub(1);
+        let on_last_commit = last.is_some() && self.snapshot.commit_at(self.selected) == last;
+        if on_last_commit && self.is_truncated() {
             self.reload_with(self.limit.saturating_mul(2));
         }
     }
 
     /// Shows `snapshot`, a newer reading of the same repository. The selected
-    /// commit is kept by hash; when it is gone the checked-out one is
-    /// selected.
+    /// commit is kept by hash, whatever rows come and go above it, and the
+    /// working tree stays selected while it has changes. When what was
+    /// selected is gone, the checked-out commit is selected.
     fn replace_snapshot(&mut self, snapshot: Snapshot) {
-        let selected = self.snapshot.commits.get(self.selected);
-        let kept = selected.and_then(|commit| snapshot.index_of(&commit.hash));
+        let on_working_tree = self.snapshot.working_row() == Some(self.selected);
+        let kept = match self.selected_commit() {
+            Some(commit) => snapshot
+                .index_of(&commit.hash)
+                .map(|position| snapshot.row_of(position)),
+            None if on_working_tree => snapshot.working_row(),
+            None => None,
+        };
         let branch = match branches::rows(&self.snapshot).get(self.cursors.branches.row) {
             Some(branches::Row::Branch(branch)) => Some((branch.name.clone(), branch.kind)),
             _ => None,
         };
+        // Loaded details may still be those of the row selected before.
+        let shown = self.details();
+        let details_are_current = shown.is_some();
+        let files = self.cursors.files;
+        let file = shown
+            .and_then(|details| details.changes.get(files.row))
+            .map(|change| change.path.clone());
 
         self.selected = kept.unwrap_or_else(|| checked_out(&snapshot));
         self.versions = snapshot.versions();
@@ -778,10 +824,13 @@ impl<W: Workspace> App<W> {
         if let Some(search) = &mut self.search {
             search.find(&self.snapshot);
         }
-        // A commit never changes, so the details of one that is still
-        // selected only need its new position.
+        let same_working_tree = on_working_tree && kept.is_some();
         match (&mut self.details, kept) {
-            (Some(details), Some(position)) => details.commit = position,
+            // A commit never changes, so the details of one that is still
+            // selected only need its new row. The working tree does change.
+            (Some(details), Some(row)) if details_are_current && !on_working_tree => {
+                details.row = row;
+            }
             _ => self.details = None,
         }
 
@@ -796,6 +845,17 @@ impl<W: Workspace> App<W> {
             None => self.keep_cursor_on_a_branch(true),
         }
         self.refresh();
+        if same_working_tree {
+            // The same list, read again: the cursor stays on its file, or
+            // where it was when that file is no longer listed.
+            let changes = self.details().map(|details| &details.changes);
+            let same_file =
+                file.and_then(|path| changes?.iter().position(|change| change.path == path));
+            self.cursors.files = Cursor {
+                row: same_file.unwrap_or(files.row),
+                ..files
+            };
+        }
     }
 
     /// Lists the tree of the loaded details again, for the room the Explorer
@@ -804,7 +864,7 @@ impl<W: Workspace> App<W> {
         let Some(details) = self
             .details
             .as_ref()
-            .filter(|details| details.commit == self.selected)
+            .filter(|details| details.row == self.selected)
         else {
             return;
         };
@@ -875,7 +935,7 @@ impl<W: Workspace> App<W> {
         self.regions = self.sizes.regions(screen);
         let regions = self.regions;
 
-        // Keep the selected commit inside the rows the graph can show.
+        // Keep the selected row inside the rows the graph can show.
         self.page = graph::visible_rows(regions.graph);
         if self.selected < self.scroll {
             self.scroll = self.selected;
@@ -888,10 +948,12 @@ impl<W: Workspace> App<W> {
         let snapshot = &self.snapshot;
         let cursors = self.cursors;
         let details = self.details();
-        let commit = snapshot
-            .commits
-            .get(self.selected)
-            .map_or("none", |commit| short(&commit.hash));
+        // What the side panels are about: a commit, or the working tree.
+        let commit = match self.selected_commit() {
+            Some(commit) => short(&commit.hash),
+            None if snapshot.working_row() == Some(self.selected) => "WIP",
+            None => "none",
+        };
         let root = self.repository.root();
         let root_name = root.file_name().map_or_else(
             || root.display().to_string(),
@@ -995,14 +1057,15 @@ impl<W: Workspace> App<W> {
     }
 }
 
-/// Position of the checked-out commit, or the first commit when there is none
-/// or it was not loaded.
+/// Row of the graph that lists the checked-out commit, or the first commit
+/// when there is none or it was not loaded. Without commits it is the first
+/// row, whatever that is.
 fn checked_out(snapshot: &Snapshot) -> usize {
+    let head = snapshot.head.as_ref();
+    let position = head.and_then(|head| snapshot.index_of(head)).unwrap_or(0);
     snapshot
-        .head
-        .as_ref()
-        .and_then(|head| snapshot.index_of(head))
-        .unwrap_or(0)
+        .row_of(position)
+        .min(snapshot.row_count().saturating_sub(1))
 }
 
 #[cfg(test)]
@@ -1839,9 +1902,9 @@ mod tests {
         assert!(is_highlighted(&terminal, "A file-59.txt"));
         assert_hidden(&terminal, "A file-00.txt");
 
-        // Thirteen rows fit: one page up from the last file.
+        // Twelve rows fit: one page up from the last file.
         app.update(Action::PageUp);
-        assert!(is_highlighted(&draw(&mut app), "A file-46.txt"));
+        assert!(is_highlighted(&draw(&mut app), "A file-47.txt"));
     }
 
     #[test]
@@ -2458,6 +2521,427 @@ mod tests {
         assert!(is_highlighted(&draw(&mut app), "└ 61 unchanged files"));
     }
 
+    fn change(path: &str, kind: ChangeKind, added: u32, deleted: u32) -> FileChange {
+        FileChange {
+            path: PathBuf::from(path),
+            kind,
+            added_lines: added,
+            deleted_lines: deleted,
+        }
+    }
+
+    /// Three files modified and one that git does not know.
+    fn uncommitted() -> Vec<FileChange> {
+        vec![
+            change("README.md", ChangeKind::Modified, 2, 1),
+            change("notes.txt", ChangeKind::Untracked, 0, 0),
+            change("src/graph/lane.rs", ChangeKind::Modified, 3, 0),
+            change("src/main.rs", ChangeKind::Modified, 1, 4),
+        ]
+    }
+
+    /// The sample repository with `uncommitted` changes in its working tree.
+    fn dirty() -> FakeRepository {
+        let mut repository = repository();
+        repository.working_changes = uncommitted();
+        repository
+    }
+
+    /// The graph row that holds `text`, as text, and nothing of the panels
+    /// beside the graph.
+    fn graph_row<W: Workspace>(
+        app: &App<W>,
+        terminal: &Terminal<TestBackend>,
+        text: &str,
+    ) -> (u16, String) {
+        let area = app.regions().graph;
+        let (from, width) = (usize::from(area.x), usize::from(area.width));
+        (area.top()..area.bottom())
+            .map(|y| {
+                let row = &rows(terminal)[usize::from(y)];
+                (y, row.chars().skip(from).take(width).collect::<String>())
+            })
+            .find(|(_, row)| row.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} is not in the graph"))
+    }
+
+    /// Column of `symbol` within a row of text.
+    fn column_of(row: &str, symbol: char) -> Option<usize> {
+        row.chars().position(|drawn| drawn == symbol)
+    }
+
+    #[test]
+    fn clean_working_tree_has_no_wip_row_and_the_status_says_clean() {
+        let mut app = app();
+
+        let terminal = draw(&mut app);
+
+        assert_hidden(&terminal, "WIP");
+        assert_shown(&terminal, "changes clean");
+        assert_eq!(app.selected(), 0);
+        assert_shown(&terminal, "1 of 5");
+    }
+
+    #[test]
+    fn uncommitted_changes_add_a_wip_row_above_the_commits() {
+        let mut app = app_of(dirty());
+
+        let terminal = draw(&mut app);
+
+        let (wip_y, wip) = graph_row(&app, &terminal, "// WIP · 3 modified · 1 untracked");
+        let (head_y, head) = graph_row(&app, &terminal, "commit d2");
+        assert_eq!(
+            wip_y,
+            panels::rows_area(Panel::Graph, app.regions().graph).y
+        );
+        assert_eq!(wip_y + 1, head_y);
+        assert_eq!(column_of(&wip, '/'), column_of(&head, 'c'));
+        // A hollow node, right above the one of the checked-out commit.
+        let node = column_of(&wip, '○');
+        assert!(node.is_some());
+        assert_eq!(node, column_of(&head, '●'));
+        assert_shown(&terminal, "changes 3 modified · 1 untracked");
+
+        // It starts on the checked-out commit, which is still the first one.
+        assert_eq!(app.selected(), 1);
+        assert!(is_highlighted(&terminal, "commit d2"));
+        assert!(!is_highlighted(&terminal, "// WIP"));
+        assert_shown(&terminal, "1 of 5");
+        assert_shown(&terminal, "[4] Files changed · d2");
+    }
+
+    #[test]
+    fn wip_row_and_status_count_the_files_of_each_kind() {
+        let mut repository = dirty();
+        repository.working_changes.extend([
+            change("src/new.rs", ChangeKind::Added, 9, 0),
+            change("src/old.rs", ChangeKind::Deleted, 0, 7),
+            change("todo.txt", ChangeKind::Untracked, 0, 0),
+        ]);
+        let mut app = app_of(repository);
+
+        let terminal = draw_sized(&mut app, 264, 40);
+
+        let counts = "1 added · 3 modified · 1 deleted · 2 untracked";
+        assert_shown(&terminal, &format!("// WIP · {counts}"));
+        assert_shown(&terminal, &format!("changes {counts}"));
+    }
+
+    #[test]
+    fn wip_row_sits_on_the_lane_of_the_checked_out_commit() {
+        // `feature` and `main` both grow from `base`; `main` is checked out
+        // and drawn on the second lane.
+        let repository = FakeRepository {
+            root: PathBuf::from("/work/lanes"),
+            head: Some(hash("main")),
+            commits: vec![
+                commit("base", &[], "jp", 900),
+                commit("feature", &["base"], "jp", 300),
+                commit("main", &["base"], "jp", 200),
+            ],
+            branches: vec![local("main", "main", true)],
+            working_changes: uncommitted(),
+            ..FakeRepository::default()
+        };
+        let mut app = app_of(repository);
+
+        let terminal = draw(&mut app);
+
+        let (_, wip) = graph_row(&app, &terminal, "// WIP");
+        let (_, checked_out) = graph_row(&app, &terminal, "commit main");
+        let (_, other) = graph_row(&app, &terminal, "commit feature");
+        let node = column_of(&wip, '○');
+        assert!(node.is_some());
+        assert_eq!(node, column_of(&checked_out, '●'));
+        assert_ne!(node, column_of(&other, '●'));
+        let graph = app.regions().graph;
+        assert!(is_highlighted_in(&terminal, graph, "commit main"));
+    }
+
+    #[test]
+    fn selecting_the_wip_row_lists_the_uncommitted_files() {
+        let mut app = app_of(dirty());
+
+        app.update(Action::SelectPrevious);
+        app.refresh();
+        let terminal = draw(&mut app);
+
+        assert_eq!(app.selected(), 0);
+        assert!(is_highlighted(&terminal, "// WIP"));
+        assert_shown(&terminal, " working tree");
+        assert_hidden(&terminal, " of 5");
+        assert_shown(&terminal, "[4] Files changed · WIP");
+        let listed = [
+            "M README.md",
+            "? notes.txt",
+            "M lane.rs src/graph/",
+            "M main.rs src/",
+        ];
+        let mut below = 0;
+        for file in listed {
+            let at = find(&terminal, file).unwrap();
+            assert!(at.y > below, "{file} is out of order");
+            below = at.y;
+        }
+        assert_shown(&terminal, "+2 -1");
+        assert_shown(&terminal, "+0 -0");
+
+        // The tree is the one of the checked-out commit plus what is new.
+        assert_shown(&terminal, "4 changed in WIP");
+        assert_shown(&terminal, "├ ▸ docs/");
+        assert_shown(&terminal, "├ ▾ src/");
+        assert_shown(&terminal, "│ └ main.rs");
+        let explorer = app.regions().explorer;
+        let untracked = rows(&terminal)
+            .into_iter()
+            .find(|row| row.contains("└ notes.txt"))
+            .unwrap();
+        assert!(untracked.trim_end().ends_with(" ? │"), "{untracked}");
+        assert!(find(&terminal, "└ notes.txt").unwrap().x > explorer.x);
+    }
+
+    #[test]
+    fn moving_off_the_wip_row_shows_the_files_of_the_commit_again() {
+        let mut app = app_of(dirty());
+        app.update(Action::SelectFirst);
+        app.refresh();
+
+        app.update(Action::SelectNext);
+        assert!(app.details().is_none());
+        app.refresh();
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, "[4] Files changed · d2");
+        assert_shown(&terminal, "1 changed in d2");
+        assert_hidden(&terminal, "notes.txt");
+    }
+
+    #[test]
+    fn reload_keeps_the_selected_commit_when_the_wip_row_appears_and_disappears() {
+        let mut app = app();
+        app.update(Action::SelectNext);
+        app.update(Action::SelectNext);
+        assert_eq!(app.selected(), 2);
+
+        app.repository.working_changes = uncommitted();
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "// WIP · 3 modified · 1 untracked");
+        assert_eq!(app.selected(), 3);
+        assert!(is_highlighted(&terminal, "commit m2"));
+        assert_shown(&terminal, "3 of 5");
+        assert_shown(&terminal, "[4] Files changed · m2");
+
+        app.repository.working_changes.clear();
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "WIP");
+        assert_eq!(app.selected(), 2);
+        assert!(is_highlighted(&terminal, "commit m2"));
+        assert_shown(&terminal, "changes clean");
+    }
+
+    #[test]
+    fn reload_keeps_the_wip_row_selected_and_shows_its_files_as_they_are_now() {
+        let mut app = app_of(dirty());
+        app.update(Action::SelectFirst);
+        app.refresh();
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::SelectNext);
+        assert!(is_highlighted(&draw(&mut app), "? notes.txt"));
+
+        // A file that sorts before the others, saved from the editor.
+        app.repository
+            .working_changes
+            .insert(0, change("Cargo.toml", ChangeKind::Modified, 1, 1));
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+
+        assert_eq!(app.selected(), 0);
+        assert_shown(&terminal, "// WIP · 4 modified · 1 untracked");
+        assert_shown(&terminal, "M Cargo.toml");
+        assert_shown(&terminal, "5 changed in WIP");
+        assert!(is_highlighted(&terminal, "? notes.txt"), "the cursor moved");
+    }
+
+    #[test]
+    fn reload_selects_the_checked_out_commit_once_the_working_tree_is_clean() {
+        let mut app = app_of(dirty());
+        app.update(Action::SelectFirst);
+        app.refresh();
+
+        app.repository.working_changes.clear();
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+
+        assert_hidden(&terminal, "WIP");
+        assert_eq!(app.selected(), 0);
+        assert!(is_highlighted(&terminal, "commit d2"));
+        assert_shown(&terminal, "[4] Files changed · d2");
+    }
+
+    #[test]
+    fn wip_row_is_never_a_search_match() {
+        let mut app = app_of(dirty());
+
+        for query in ["/wip", "/modified", "/untracked", "///"] {
+            type_text(&mut app, query);
+            let terminal = draw(&mut app);
+            assert_shown(&terminal, "no match");
+            assert_eq!(app.selected(), 1, "{query}");
+            press(&mut app, KeyCode::Esc);
+        }
+
+        // Every commit matches, and the first match is the first commit.
+        type_text(&mut app, "/commit");
+        assert_eq!(app.selected(), 1);
+        assert_shown(&draw(&mut app), "match 1 of 5");
+        press(&mut app, KeyCode::Enter);
+        let mut visited = Vec::new();
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Char('n'));
+            visited.push(app.selected());
+        }
+        assert_eq!(visited, [2, 3, 4, 5, 1]);
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.selected(), 5);
+        assert_shown(&draw(&mut app), "match 5 of 5");
+    }
+
+    #[test]
+    fn search_started_on_the_wip_row_goes_back_to_it() {
+        let mut app = app_of(dirty());
+        app.update(Action::SelectFirst);
+
+        type_text(&mut app, "/alex");
+        assert_eq!(app.selected(), 2);
+        type_text(&mut app, "zz");
+        assert_eq!(app.selected(), 0, "no match: back where it started");
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.selected(), 2);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.selected(), 0);
+
+        // From the row of the working tree, the next match is the first one.
+        type_text(&mut app, "/jp");
+        press(&mut app, KeyCode::Enter);
+        app.update(Action::SelectFirst);
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected(), 1);
+        app.update(Action::SelectFirst);
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!(app.selected(), 5);
+    }
+
+    #[test]
+    fn clicks_and_the_wheel_count_the_wip_row_as_a_row_of_the_graph() {
+        let mut app = app_of(dirty());
+        let terminal = draw(&mut app);
+        let wip = find(&terminal, "// WIP").unwrap();
+        let older = find(&terminal, "commit m2").unwrap();
+
+        left_click(&mut app, older.x, older.y);
+        app.refresh();
+        assert_eq!(app.selected(), 3);
+        assert_shown(&draw(&mut app), "[4] Files changed · m2");
+
+        left_click(&mut app, wip.x, wip.y);
+        assert_eq!(app.selected(), 0);
+        assert_eq!(app.focus(), Panel::Graph);
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, wip.x, wip.y));
+        app.mouse(mouse(MouseEventKind::ScrollDown, wip.x, wip.y));
+        assert_eq!(app.selected(), 5, "the last commit");
+        assert!(is_highlighted(&draw(&mut app), "commit m0"));
+        app.update(Action::SelectFirst);
+        assert_eq!(app.selected(), 0);
+        app.update(Action::SelectLast);
+        assert_eq!(app.selected(), 5);
+    }
+
+    #[test]
+    fn enter_on_a_branch_or_a_version_finds_its_commit_below_the_wip_row() {
+        let mut app = app_of(dirty());
+
+        app.update(Action::Focus(Panel::Branches));
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+        assert!(is_highlighted(&draw(&mut app), "commit m2"));
+
+        app.update(Action::Focus(Panel::Versions));
+        app.update(Action::SelectLast);
+        app.update(Action::Confirm);
+        assert!(is_highlighted(&draw(&mut app), "commit m1"));
+        app.update(Action::SelectFirst);
+        app.update(Action::Confirm);
+        assert!(is_highlighted(&draw(&mut app), "commit d2"));
+    }
+
+    #[test]
+    fn repository_without_commits_shows_its_uncommitted_files() {
+        let mut app = app_of(FakeRepository {
+            root: PathBuf::from("/work/new"),
+            working_changes: vec![change("README.md", ChangeKind::Added, 3, 0)],
+            ..FakeRepository::default()
+        });
+        app.update(Action::SelectNext);
+        app.update(Action::SelectLast);
+        app.update(Action::PageDown);
+        app.refresh();
+
+        let terminal = draw(&mut app);
+
+        assert_eq!(app.selected(), 0);
+        assert!(is_highlighted(&terminal, "// WIP · 1 added"));
+        assert_shown(&terminal, "no commits yet");
+        assert_shown(&terminal, "changes 1 added");
+        assert_shown(&terminal, "A README.md");
+        assert_shown(&terminal, "1 changed in WIP");
+    }
+
+    #[test]
+    fn another_project_shows_its_own_working_tree() {
+        let mut other = other_project();
+        other.working_changes = vec![change("draft.md", ChangeKind::Untracked, 0, 0)];
+        let workspace = FakeWorkspace {
+            repositories: vec![dirty(), other],
+        };
+        let mut app = App::new(workspace, dirty(), NOW, Sizes::default()).unwrap();
+        app.update(Action::SelectFirst);
+
+        app.update(Action::OpenProjects);
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, "// WIP · 1 untracked");
+        assert_eq!(app.selected(), 1, "the checked-out commit of the project");
+        assert!(is_highlighted(&terminal, "commit p1"));
+    }
+
+    #[test]
+    fn history_grows_from_the_last_loaded_commit_with_the_wip_row_above() {
+        let mut app = long_history(10, 4);
+        app.repository.working_changes = uncommitted();
+        app.update(Action::Reload);
+        assert_shown(&draw(&mut app), "1 of 4");
+
+        // Three commits down is the fourth: the last one loaded.
+        for _ in 0..2 {
+            app.update(Action::SelectNext);
+        }
+        assert_shown(&draw(&mut app), "3 of 4");
+        app.update(Action::SelectNext);
+        let terminal = draw(&mut app);
+
+        assert!(is_highlighted(&terminal, "commit c03"));
+        assert_shown(&terminal, "4 of 8");
+        assert_shown(&terminal, "[4] Files changed · c03");
+        app.update(Action::SelectLast);
+        assert_shown(&draw(&mut app), "10 of 10");
+    }
+
     /// A commit made from another terminal on top of the checked-out one.
     fn commit_elsewhere(repository: &mut FakeRepository) {
         repository
@@ -2484,6 +2968,24 @@ mod tests {
         assert!(is_highlighted(&terminal, "commit m2"));
         assert_shown(&terminal, "4 of 6");
         assert_shown(&terminal, "[4] Files changed · m2");
+    }
+
+    #[test]
+    fn reload_right_after_moving_does_not_pass_the_old_details_for_the_new_row() {
+        let mut app = app_of(dirty());
+        // The details on screen are the ones of `d2`; the selection moves on
+        // and the reload comes before they are loaded again.
+        app.update(Action::SelectNext);
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "[4] Files changed · d1");
+        assert_shown(&terminal, "no file changes");
+
+        app.update(Action::SelectFirst);
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "[4] Files changed · WIP");
+        assert_shown(&terminal, "? notes.txt");
     }
 
     #[test]
@@ -3153,7 +3655,7 @@ mod tests {
         assert_shown(&terminal, "commit p1");
         assert_shown(&terminal, "1 of 1");
         assert!(find(&terminal, "commit d2").is_none());
-        assert_eq!(app.details().unwrap().commit, 0);
+        assert_eq!(app.details().unwrap().row, 0);
     }
 
     #[test]
@@ -3263,7 +3765,7 @@ mod tests {
 
         app.refresh();
         let details = app.details().unwrap();
-        assert_eq!(details.commit, 1);
+        assert_eq!(details.row, 1);
         assert!(details.changes.is_empty());
     }
 

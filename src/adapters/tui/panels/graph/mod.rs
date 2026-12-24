@@ -6,10 +6,11 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{Panel, bordered_after, draw_rows, fit, rows_area, short, spread};
+use super::{Panel, bordered_after, change_counts, draw_rows, fit, rows_area, short, spread};
 use crate::adapters::tui::layout::Side;
 use crate::adapters::tui::theme::Theme;
 use crate::app::{LabelKind, Snapshot, age};
+use crate::graph::Lane;
 
 /// The label column takes a quarter of the panel, within these bounds.
 const MIN_LABELS_WIDTH: usize = 12;
@@ -22,8 +23,9 @@ const HASH_WIDTH: usize = 7;
 /// What the graph needs to know besides the repository itself.
 #[derive(Debug, Clone, Copy)]
 pub struct View<'a> {
+    /// Row that is selected: a commit, or the working tree.
     pub selected: usize,
-    /// Index of the first commit drawn.
+    /// First row drawn.
     pub scroll: usize,
     pub now: i64,
     /// True when the repository has more commits than were loaded.
@@ -68,13 +70,14 @@ pub struct SearchLine<'a> {
     pub status: &'a str,
 }
 
-/// How many commits fit in a graph panel of this size.
+/// How many rows fit in a graph panel of this size.
 pub fn visible_rows(area: Rect) -> usize {
     usize::from(rows_area(Panel::Graph, area).height)
 }
 
 /// Commit graph of every branch: lanes, branch and tag labels, message,
-/// author, age and hash.
+/// author, age and hash. While the working tree has uncommitted changes, a
+/// row for them comes first.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -107,7 +110,7 @@ pub fn render(
     let summary_width = width.saturating_sub(fixed);
     let line_at = |offset: u16| Rect::new(inner.x, inner.y + offset, inner.width, 1);
 
-    if snapshot.commits.is_empty() {
+    if snapshot.row_count() == 0 {
         frame.render_widget(Line::styled("no commits yet", dim), line_at(0));
         return;
     }
@@ -126,18 +129,18 @@ pub fn render(
     draw_rows(
         frame,
         rows_area(Panel::Graph, area),
-        (snapshot.commits.len(), view.scroll),
+        (snapshot.row_count(), view.scroll),
         Some(view.selected),
         theme,
-        |position| {
-            commit_line(
-                snapshot,
-                position,
-                position == view.selected,
-                view.now,
-                (labels_width, graph_width, summary_width),
-                theme,
-            )
+        |row| {
+            let selected = row == view.selected;
+            let widths = (labels_width, graph_width, summary_width);
+            match snapshot.commit_at(row) {
+                Some(position) => {
+                    commit_line(snapshot, position, selected, view.now, widths, theme)
+                }
+                None => working_line(snapshot, selected, widths, theme),
+            }
         },
     );
 
@@ -150,10 +153,13 @@ pub fn render(
                 Style::new().fg(theme.accent),
             ),
         ],
-        None => vec![Span::styled(
-            format!(" {} of {}", view.selected + 1, snapshot.commits.len()),
-            dim,
-        )],
+        None => {
+            let position = match snapshot.commit_at(view.selected) {
+                Some(commit) => format!(" {} of {}", commit + 1, snapshot.commits.len()),
+                None => " working tree".to_owned(),
+            };
+            vec![Span::styled(position, dim)]
+        }
     };
     let right = match (view.notice, view.search) {
         (Some(notice), _) => Span::styled(format!("{notice} "), Style::new().fg(theme.deleted)),
@@ -166,6 +172,40 @@ pub fn render(
     };
     let footer = spread(left, vec![right], width);
     frame.render_widget(footer, line_at(inner.height - 1));
+}
+
+/// The row of the working tree: `// WIP` and how many files of each kind
+/// are uncommitted, behind a hollow node on the lane of the checked-out
+/// commit, which is the one those changes would be committed on.
+fn working_line<'a>(
+    snapshot: &Snapshot,
+    selected: bool,
+    (labels_width, graph_width, summary_width): (usize, usize, usize),
+    theme: &Theme,
+) -> Line<'a> {
+    let head = snapshot.head.as_ref().and_then(|h| snapshot.index_of(h));
+    let lane = head.map_or(Lane(0), |position| snapshot.rows[position].lane);
+    let band = if selected {
+        theme.selection
+    } else {
+        theme.tint(lane)
+    };
+    // No author, age or hash: the text takes their columns too.
+    let text_width = summary_width + AUTHOR_WIDTH + AGE_WIDTH + HASH_WIDTH + 3;
+    let text = format!("// WIP · {}", change_counts(&snapshot.working));
+
+    let node = format!("{}○", " ".repeat(lane.0 * 2));
+    Line::from(vec![
+        Span::raw(" ".repeat(labels_width + 1)),
+        Span::styled(
+            format!("{:<graph_width$} ", fit(&node, graph_width)),
+            Style::new().fg(theme.lane(lane)),
+        ),
+        Span::styled(
+            format!(" {:<text_width$}", fit(&text, text_width)),
+            Style::new().fg(theme.highlight).bg(band),
+        ),
+    ])
 }
 
 fn commit_line<'a>(

@@ -69,7 +69,8 @@ impl Default for Sizes {
             proportional: true,
             left: 78,
             right: 46,
-            status: 5,
+            // Borders and four lines: branch, changes, commit and summary.
+            status: 6,
             branches: 12,
             versions: 6,
             commands: 7,
@@ -526,7 +527,7 @@ mod tests {
             regions.files,
         ]
         .map(|r| r.height);
-        assert_eq!(heights, [5, 12, 6, 32]);
+        assert_eq!(heights, [6, 12, 6, 31]);
         assert_eq!((regions.graph.height, regions.commands.height), (48, 7));
     }
 
@@ -565,7 +566,7 @@ mod tests {
 
         assert_eq!(regions.status.width, 59);
         assert_eq!(regions.explorer.width, 36);
-        assert_eq!(regions.status.height, 6);
+        assert_eq!(regions.status.height, 7);
     }
 
     fn sizes_after(panel: Panel, changes: &[Resize]) -> Sizes {
@@ -582,10 +583,10 @@ mod tests {
 
         assert_eq!(regions.top_bar, Rect::new(0, 0, 140, 1));
         assert_eq!(regions.key_bar, Rect::new(0, 39, 140, 1));
-        assert_eq!(regions.status, Rect::new(0, 1, 41, 5));
-        assert_eq!(regions.branches, Rect::new(0, 6, 41, 12));
-        assert_eq!(regions.versions, Rect::new(0, 18, 41, 6));
-        assert_eq!(regions.files, Rect::new(0, 24, 41, 15));
+        assert_eq!(regions.status, Rect::new(0, 1, 41, 6));
+        assert_eq!(regions.branches, Rect::new(0, 7, 41, 12));
+        assert_eq!(regions.versions, Rect::new(0, 19, 41, 6));
+        assert_eq!(regions.files, Rect::new(0, 25, 41, 14));
         assert_eq!(regions.graph, Rect::new(41, 1, 63, 31));
         assert_eq!(regions.commands, Rect::new(41, 32, 63, 7));
         assert_eq!(regions.explorer, Rect::new(104, 1, 36, 38));
@@ -738,10 +739,10 @@ mod tests {
         assert_eq!(at(41, 10), Some(Divider::LeftOfGraph));
         assert_eq!(at(103, 20), Some(Divider::RightOfGraph));
         assert_eq!(at(104, 20), Some(Divider::RightOfGraph));
-        assert_eq!(at(10, 5), Some(Divider::BelowStatus));
         assert_eq!(at(10, 6), Some(Divider::BelowStatus));
-        assert_eq!(at(10, 17), Some(Divider::BelowBranches));
-        assert_eq!(at(10, 24), Some(Divider::BelowVersions));
+        assert_eq!(at(10, 7), Some(Divider::BelowStatus));
+        assert_eq!(at(10, 18), Some(Divider::BelowBranches));
+        assert_eq!(at(10, 25), Some(Divider::BelowVersions));
         assert_eq!(at(60, 31), Some(Divider::BelowGraph));
         assert_eq!(at(60, 32), Some(Divider::BelowGraph));
     }

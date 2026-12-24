@@ -31,9 +31,9 @@ at start and saved on quit as the text `layout::Sizes` produces.
 
 | File | Role |
 |------|------|
-| `adapters/tui/app.rs` | Holds state; `update` and `mouse` change it, `refresh` loads the selected commit and `tick` reloads a repository that changed |
+| `adapters/tui/app.rs` | Holds state; `update` and `mouse` change it, `refresh` loads the selected row and `tick` reloads a repository that changed |
 | `adapters/tui/cursor.rs` | Cursor row and scroll of the panels that list rows |
-| `adapters/tui/details.rs` | Files and project tree of the selected commit |
+| `adapters/tui/details.rs` | Files and project tree of the selected row: a commit, or the working tree |
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action`; while a search is typed, into text |
 | `adapters/tui/search.rs` | The search being typed and the commits that match it |
 | `adapters/tui/picker.rs` | The modal that lists the projects of the machine |
@@ -49,8 +49,13 @@ with `layout::Regions` and `panels::rows_area`, the same rectangles the panels
 draw in.
 
 The repository is read into `app::Snapshot`, the single source of what is
-shown; panels never touch the repository. A reload replaces the snapshot
-whole. `App::tick` is called with the current time whenever no input is
+shown: the history and the uncommitted changes of the working tree. Panels
+never touch the repository. A reload replaces the snapshot whole.
+
+The graph lists one row per commit and, while there are uncommitted changes,
+the working tree on a row above them. The selection is a row of the graph, so
+a row and a commit are told apart in one place: `Snapshot::row_of` and
+`Snapshot::commit_at`. Nothing else adds or subtracts that row. `App::tick` is called with the current time whenever no input is
 waiting, and reloads when `has_changed` finds the repository different from
 the snapshot.
 
@@ -61,6 +66,7 @@ the snapshot.
 | Language and UI | Rust with Ratatui | No garbage collector; only changed cells are redrawn |
 | Reading history | gitoxide (`gix`) behind the `Repository` port | Commits, branches and tags are read in process, with no `git` process |
 | Reading one commit | The system `git` (`diff-tree`, `ls-tree`) | Runs once per selected commit and already yields per-file line counts |
+| Reading the working tree | The system `git` (`status`, `diff-index`), without optional locks | Never writes the index, so a viewer cannot disturb another git process |
 | Writing (merge, rebase, push) | The system `git` | Respects the user's config, hooks and credentials |
 | Graph rendering | Box-drawing characters first, Kitty graphics later | Characters work in every terminal; pixels need protocol support |
 
