@@ -23,8 +23,8 @@ use crate::app::ports::{Repository, RepositoryError, Workspace};
 use crate::app::{Snapshot, Versions};
 use crate::domain::Hash;
 
-/// Commits loaded at start. Older history is left out until it can be
-/// loaded on demand.
+/// Commits loaded at start. Older history is loaded when the selection
+/// reaches the last of them.
 pub const COMMIT_LIMIT: usize = 5000;
 
 /// How often the repository is checked for changes while nothing else
@@ -199,6 +199,7 @@ impl<W: Workspace> App<W> {
             // Nothing is open to dismiss.
             Action::Cancel => {}
         }
+        self.load_older_commits();
     }
 
     /// Moves within the focused panel: the selected commit in the graph, the
@@ -210,6 +211,11 @@ impl<W: Workspace> App<W> {
                 row: self.selected,
                 scroll: self.scroll,
             };
+            // The last commit is the oldest of the whole history, not of
+            // what happens to be loaded.
+            if matches!(motion, Motion::Last) && self.is_truncated() {
+                self.reload_with(usize::MAX);
+            }
             motion.apply(&mut commits, self.snapshot.commits.len(), self.page);
             self.selected = commits.row;
             return;
@@ -459,6 +465,7 @@ impl<W: Workspace> App<W> {
             MouseEventKind::ScrollUp => self.wheel(at, -WHEEL_STEP),
             _ => {}
         }
+        self.load_older_commits();
     }
 
     /// A click focuses the panel under it. On a graph row it selects that
@@ -574,12 +581,33 @@ impl<W: Workspace> App<W> {
     /// Reads the repository again. If that fails, what was shown stays and
     /// the reason is noted on the bottom line of the graph.
     fn reload(&mut self) {
-        match Snapshot::load(&self.repository, self.limit) {
+        self.reload_with(self.limit);
+    }
+
+    /// Reads the repository again, asking for up to `limit` commits.
+    fn reload_with(&mut self, limit: usize) {
+        match Snapshot::load(&self.repository, limit) {
             Ok(snapshot) => {
+                self.limit = limit;
                 self.notice = None;
                 self.replace_snapshot(snapshot);
             }
             Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    /// True when the repository may hold commits older than the loaded ones:
+    /// it returned as many as it was asked for.
+    fn is_truncated(&self) -> bool {
+        self.snapshot.commits.len() >= self.limit
+    }
+
+    /// Once the selection reaches the last loaded commit and older ones may
+    /// exist, loads twice as many. The selection stays on its commit.
+    fn load_older_commits(&mut self) {
+        let commits = self.snapshot.commits.len();
+        if commits > 0 && self.selected + 1 == commits && self.is_truncated() {
+            self.reload_with(self.limit.saturating_mul(2));
         }
     }
 
@@ -724,7 +752,7 @@ impl<W: Workspace> App<W> {
             selected: self.selected,
             scroll: self.scroll,
             now: self.now,
-            truncated: snapshot.commits.len() >= self.limit,
+            truncated: self.is_truncated(),
             notice: self.notice.as_deref(),
         };
 
@@ -1946,6 +1974,134 @@ mod tests {
         app.update(Action::Cancel);
 
         assert_hidden(&draw(&mut app), "commit d3");
+    }
+
+    /// `count` commits in one line on `main`, `c00` the newest and checked
+    /// out, read `limit` at a time.
+    fn long_history(count: usize, limit: usize) -> App<FakeWorkspace> {
+        let name = |number: usize| format!("c{number:02}");
+        let commits = (0..count)
+            .map(|number| {
+                let parent = name(number + 1);
+                let parents: &[&str] = if number + 1 < count { &[&parent] } else { &[] };
+                commit(&name(number), parents, "jp", 1000 - number as i64)
+            })
+            .collect();
+        let mut app = app_of(FakeRepository {
+            root: PathBuf::from("/work/long"),
+            head: Some(hash("c00")),
+            commits,
+            branches: vec![local("main", "c00", true)],
+            ..FakeRepository::default()
+        });
+        app.limit = limit;
+        app.reload();
+        app
+    }
+
+    #[test]
+    fn reaching_the_last_loaded_commit_doubles_how_many_are_loaded() {
+        let mut app = long_history(10, 4);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "1 of 4");
+        assert_shown(&terminal, "newest 4 commits loaded");
+        assert_hidden(&terminal, "commit c04");
+
+        app.update(Action::SelectNext);
+        app.update(Action::SelectNext);
+        assert_shown(&draw(&mut app), "3 of 4");
+
+        app.update(Action::SelectNext);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "commit c03"));
+        assert_shown(&terminal, "4 of 8");
+        assert_shown(&terminal, "newest 8 commits loaded");
+        assert_shown(&terminal, "commit c07");
+        assert_shown(&terminal, "[4] Files changed · c03");
+    }
+
+    #[test]
+    fn history_stops_growing_once_every_commit_is_loaded() {
+        let mut app = long_history(10, 4);
+        draw(&mut app);
+
+        // A page holds more than what is loaded: each one ends on the last
+        // loaded commit, four, then eight, then all ten.
+        app.update(Action::PageDown);
+        app.update(Action::PageDown);
+        app.update(Action::PageDown);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "commit c09"));
+        assert_shown(&terminal, "10 of 10");
+        assert_hidden(&terminal, "commits loaded");
+
+        app.update(Action::SelectNext);
+        assert_shown(&draw(&mut app), "10 of 10");
+    }
+
+    #[test]
+    fn capital_g_loads_the_whole_history() {
+        let mut app = long_history(40, 4);
+
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+
+        assert!(is_highlighted(&terminal, "commit c39"));
+        assert_shown(&terminal, "40 of 40");
+        assert_hidden(&terminal, "commits loaded");
+    }
+
+    #[test]
+    fn the_wheel_and_a_click_also_reach_the_last_loaded_commit() {
+        let mut app = long_history(10, 4);
+        let last = find(&draw(&mut app), "commit c03").unwrap();
+
+        left_click(&mut app, last.x, last.y);
+        assert_shown(&draw(&mut app), "4 of 8");
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, last.x, last.y));
+        app.mouse(mouse(MouseEventKind::ScrollDown, last.x, last.y));
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "commit c07"));
+        assert_shown(&terminal, "8 of 10");
+    }
+
+    #[test]
+    fn going_to_the_end_of_another_panel_loads_no_history() {
+        let mut app = long_history(10, 4);
+
+        for panel in [Panel::Branches, Panel::Versions, Panel::Explorer] {
+            app.update(Action::Focus(panel));
+            app.update(Action::SelectLast);
+            app.update(Action::PageDown);
+        }
+
+        assert_shown(&draw(&mut app), "newest 4 commits loaded");
+    }
+
+    #[test]
+    fn reload_keeps_the_history_that_was_already_loaded() {
+        let mut app = long_history(10, 4);
+        draw(&mut app);
+        app.update(Action::PageDown);
+        assert_shown(&draw(&mut app), "4 of 8");
+
+        app.update(Action::Reload);
+        app.tick(Instant::now());
+
+        assert_shown(&draw(&mut app), "4 of 8");
+    }
+
+    #[test]
+    fn another_project_starts_again_from_the_newest_commits() {
+        let mut app = app();
+        app.limit = usize::MAX;
+
+        app.update(Action::OpenProjects);
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+
+        assert_eq!(app.limit, COMMIT_LIMIT);
     }
 
     #[test]

@@ -65,5 +65,5 @@ Keys: [docs/keymap.md](docs/keymap.md).
 - [ ] Commands menu connected to git (checkout, merge, rebase, push...)
 - [ ] Working tree status: modified and untracked files
 - [x] Scrolling inside the side panels
-- [ ] History beyond the newest 5000 commits
+- [x] History beyond the newest 5000 commits
 - [ ] Pixel renderer for terminals with the Kitty graphics protocol

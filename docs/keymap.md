@@ -7,7 +7,7 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `j`, `Down` | Move down in the focused panel |
 | `k`, `Up` | Move up in the focused panel |
 | `g`, `Home` | Go to the first row |
-| `G`, `End` | Go to the last row |
+| `G`, `End` | Go to the last row; in the graph, load the whole history first |
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
 | `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it |
@@ -46,6 +46,14 @@ Branches the cursor steps over the `LOCAL` and `REMOTE` headings.
 `Enter` on a branch or a version selects its commit in the graph, when that
 commit is among the loaded ones. On the first row of Versions it selects the
 checked-out commit. On a file it does nothing yet.
+
+## History
+
+gitfork starts with the newest 5000 commits. When the selection reaches the
+last loaded commit and older ones exist, twice as many are loaded and the
+selection stays on its commit. `G` in the graph loads the whole history and
+goes to its oldest commit. While part of the history is left out, the bottom
+line of the graph says how many commits are loaded.
 
 ## Reloading
 
