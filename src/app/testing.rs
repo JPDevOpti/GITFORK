@@ -15,6 +15,9 @@ pub struct FakeRepository {
     pub tags: Vec<Tag>,
     pub changes: HashMap<Hash, Vec<FileChange>>,
     pub files: HashMap<Hash, Vec<PathBuf>>,
+    pub working_changes: Vec<FileChange>,
+    /// Diff text by commit and path; the working tree is the `None` commit.
+    pub diffs: HashMap<(Option<Hash>, PathBuf), String>,
 }
 
 impl Repository for FakeRepository {
@@ -44,6 +47,15 @@ impl Repository for FakeRepository {
 
     fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError> {
         Ok(self.files.get(commit).cloned().unwrap_or_default())
+    }
+
+    fn working_changes(&self) -> Result<Vec<FileChange>, RepositoryError> {
+        Ok(self.working_changes.clone())
+    }
+
+    fn diff(&self, commit: Option<&Commit>, path: &Path) -> Result<String, RepositoryError> {
+        let key = (commit.map(|commit| commit.hash.clone()), path.to_path_buf());
+        Ok(self.diffs.get(&key).cloned().unwrap_or_default())
     }
 }
 

@@ -35,6 +35,23 @@ pub trait Repository {
 
     /// Every file tracked at `commit`, relative to the root and sorted.
     fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError>;
+
+    /// Files whose working tree or index state differs from `HEAD`, plus the
+    /// untracked ones that are not ignored, one entry per path and sorted by
+    /// path. Empty when the working tree is clean.
+    ///
+    /// Line counts are measured against `HEAD`; untracked and binary files
+    /// report none. A rename is a deletion plus an addition. Without commits,
+    /// every staged file is an addition.
+    fn working_changes(&self) -> Result<Vec<FileChange>, RepositoryError>;
+
+    /// Unified diff of the file at `path`, relative to the root, as plain
+    /// text. Empty when the file did not change.
+    ///
+    /// `Some(commit)` compares the commit with its first parent, as `changes`
+    /// does. `None` compares the working tree with `HEAD`, and shows an
+    /// untracked file as added in full.
+    fn diff(&self, commit: Option<&Commit>, path: &Path) -> Result<String, RepositoryError>;
 }
 
 /// The git projects of this machine and the way to open one.

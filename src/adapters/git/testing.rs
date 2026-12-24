@@ -1,8 +1,10 @@
 //! Builds throwaway repositories with the real `git` binary, so the adapter is
 //! checked against what git itself writes to disk.
 
+use std::fs::File;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
@@ -63,6 +65,17 @@ impl TestRepo {
 
     pub fn remove(&self, path: &str) {
         std::fs::remove_file(self.dir.path().join(path)).unwrap();
+    }
+
+    /// Moves the modification time of `path` an hour back. git then has to
+    /// read the file to learn that its content is the one it knows.
+    pub fn backdate(&self, path: &str) {
+        let file = File::options()
+            .write(true)
+            .open(self.dir.path().join(path))
+            .unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
     }
 
     /// Stages every change in the working tree and commits it.

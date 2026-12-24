@@ -99,6 +99,17 @@ impl Repository for GitRepository {
     fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError> {
         inspect::files(&self.root, commit)
     }
+
+    fn working_changes(&self) -> Result<Vec<FileChange>, RepositoryError> {
+        inspect::working_changes(&self.root, self.head_commit()?.as_ref())
+    }
+
+    fn diff(&self, commit: Option<&Commit>, path: &Path) -> Result<String, RepositoryError> {
+        match commit {
+            Some(commit) => inspect::commit_diff(&self.root, commit, path),
+            None => inspect::working_diff(&self.root, self.head_commit()?.as_ref(), path),
+        }
+    }
 }
 
 #[cfg(test)]

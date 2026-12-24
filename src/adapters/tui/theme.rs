@@ -62,6 +62,7 @@ impl Theme {
             ChangeKind::Added => self.added,
             ChangeKind::Modified => self.highlight,
             ChangeKind::Deleted => self.deleted,
+            ChangeKind::Untracked => self.highlight,
         }
     }
 }

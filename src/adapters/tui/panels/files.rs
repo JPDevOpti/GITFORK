@@ -86,5 +86,6 @@ pub fn letter(kind: ChangeKind) -> char {
         ChangeKind::Added => 'A',
         ChangeKind::Modified => 'M',
         ChangeKind::Deleted => 'D',
+        ChangeKind::Untracked => '?',
     }
 }
