@@ -40,7 +40,7 @@ Requires Rust 1.89 or newer and `git` on `PATH`.
 | `[4]` Files changed | Files touched by the selected commit, with added and deleted lines |
 | `[0]` Graph | Commit graph of every branch: lanes, labels, message, author, age, hash |
 | Commands | Menu of git actions (not connected yet) |
-| `[5]` Explorer | Project tree at the selected commit; only folders holding a change are opened |
+| `[5]` Explorer | Project tree at the selected commit; folders holding a change start open, and any folder opens or closes by hand |
 | Key bar | Keys available right now |
 
 ## Where things live

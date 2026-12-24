@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ratatui::crossterm::event::{
@@ -14,7 +15,7 @@ use super::cursor::{Cursor, Cursors};
 use super::details::Details;
 use super::keymap::{self, Action};
 use super::layout::{self, Divider, Regions, Sizes};
-use super::panels::explorer::{TreeLine, TreeLineKind};
+use super::panels::explorer::{Folds, TreeLine, TreeLineKind};
 use super::panels::{self, Panel, branches, explorer, graph, short, versions};
 use super::picker::Picker;
 use super::theme::Theme;
@@ -78,6 +79,9 @@ pub struct App<W: Workspace> {
     details: Option<Details>,
     /// Rows the Explorer lists for the commit `details` belongs to.
     tree: Vec<TreeLine>,
+    /// Folders of the Explorer opened or closed by hand, per project root.
+    /// They are kept from commit to commit until gitfork closes.
+    folds: HashMap<PathBuf, Folds>,
     /// Where the user is in each side panel.
     cursors: Cursors,
     sizes: Sizes,
@@ -111,6 +115,7 @@ impl<W: Workspace> App<W> {
             page: 1,
             details: None,
             tree: Vec::new(),
+            folds: HashMap::new(),
             cursors: Cursors::default(),
             sizes: Sizes::default(),
             screen: INITIAL_SCREEN,
@@ -171,6 +176,9 @@ impl<W: Workspace> App<W> {
             Action::Resize(change) => self.sizes.resize(self.focus, change, self.screen),
             Action::OpenProjects => self.open_picker(),
             Action::Confirm => self.activate(),
+            Action::OpenFolder => self.set_folder(Some(true)),
+            Action::CloseFolder => self.set_folder(Some(false)),
+            Action::ToggleFolder => self.set_folder(None),
             // Nothing is open to dismiss.
             Action::Cancel => {}
         }
@@ -230,7 +238,7 @@ impl<W: Workspace> App<W> {
     }
 
     /// `Enter` acts on the cursor row of the focused panel: a branch or a
-    /// version selects its commit, a file opens.
+    /// version selects its commit, a folder opens or closes, a file opens.
     fn activate(&mut self) {
         match self.focus {
             Panel::Branches => {
@@ -261,13 +269,36 @@ impl<W: Workspace> App<W> {
                 let Some(line) = self.tree.get(self.cursors.explorer.row) else {
                     return;
                 };
-                if let TreeLineKind::File { change: Some(_) } = line.kind {
-                    let path = line.path.clone();
-                    self.open_file(&path);
+                match line.kind {
+                    TreeLineKind::Directory { .. } => self.set_folder(None),
+                    TreeLineKind::File { change: Some(_) } => {
+                        let path = line.path.clone();
+                        self.open_file(&path);
+                    }
+                    TreeLineKind::File { change: None } | TreeLineKind::Unchanged => {}
                 }
             }
             Panel::Graph | Panel::Status => {}
         }
+    }
+
+    /// Opens or closes the folder under the cursor of the Explorer, or flips
+    /// it when `open` is `None`. The choice is remembered for that folder.
+    fn set_folder(&mut self, open: Option<bool>) {
+        if self.focus != Panel::Explorer {
+            return;
+        }
+        let Some(line) = self.tree.get(self.cursors.explorer.row) else {
+            return;
+        };
+        let TreeLineKind::Directory { expanded, .. } = line.kind else {
+            return;
+        };
+        self.folds
+            .entry(self.repository.root().to_path_buf())
+            .or_default()
+            .set(&line.path, open.unwrap_or(!expanded));
+        self.sync_tree();
     }
 
     /// Selects `hash` in the graph, when that commit is loaded.
@@ -305,7 +336,13 @@ impl<W: Workspace> App<W> {
             Action::SelectLast => picker.select_last(),
             Action::Confirm => self.open_selected_project(),
             Action::Cancel | Action::Quit | Action::OpenProjects => self.picker = None,
-            Action::Focus(_) | Action::FocusNext | Action::FocusPrevious | Action::Resize(_) => {}
+            Action::Focus(_)
+            | Action::FocusNext
+            | Action::FocusPrevious
+            | Action::Resize(_)
+            | Action::OpenFolder
+            | Action::CloseFolder
+            | Action::ToggleFolder => {}
         }
     }
 
@@ -441,8 +478,8 @@ impl<W: Workspace> App<W> {
         if let Some(cursor) = self.cursors.of(panel) {
             cursor.row = row;
         }
-        // A click on a file acts on it at once, the way `Enter` does. On a
-        // branch or a version it only moves the cursor.
+        // A click on a folder or a file acts on it at once, the way `Enter`
+        // does. On a branch or a version it only moves the cursor.
         if matches!(panel, Panel::Files | Panel::Explorer) {
             self.activate();
         }
@@ -495,7 +532,9 @@ impl<W: Workspace> App<W> {
         let room = usize::from(panels::rows_area(Panel::Explorer, self.regions.explorer).height);
         let under_cursor = self.tree.get(self.cursors.explorer.row).cloned();
 
-        self.tree = explorer::tree(&details.tree, room);
+        let untouched = Folds::default();
+        let folds = self.folds.get(self.repository.root());
+        self.tree = explorer::tree(&details.tree, room, folds.unwrap_or(&untouched));
         let same_entry = under_cursor.and_then(|before| {
             self.tree
                 .iter()
@@ -1343,6 +1382,204 @@ mod tests {
         assert_eq!(app.selected(), 0);
         app.update(Action::Focus(Panel::Explorer));
         assert!(is_highlighted(&draw(&mut app), "├ ▸ docs/"));
+    }
+
+    /// The sample repository with the same files at `d1` as at `d2`, where
+    /// `d1` changed none of them.
+    fn same_tree_in_two_commits() -> FakeRepository {
+        let mut repository = repository();
+        repository
+            .files
+            .insert(hash("d1"), repository.files[&hash("d2")].clone());
+        repository
+    }
+
+    /// Selects the commit at `position` and loads its details, leaving the
+    /// focus where it was.
+    fn go_to_commit(app: &mut App<FakeWorkspace>, position: usize) {
+        let focus = app.focus();
+        app.update(Action::Focus(Panel::Graph));
+        app.update(Action::SelectFirst);
+        for _ in 0..position {
+            app.update(Action::SelectNext);
+        }
+        app.refresh();
+        app.update(Action::Focus(focus));
+    }
+
+    #[test]
+    fn enter_and_space_toggle_the_folder_under_the_cursor() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Explorer));
+        assert_hidden(&draw(&mut app), "guide.md");
+
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "├ ▾ docs/");
+        assert_shown(&terminal, "│ └ guide.md");
+        assert!(is_highlighted(&terminal, "├ ▾ docs/"));
+
+        app.update(Action::ToggleFolder);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "├ ▸ docs/");
+        assert_hidden(&terminal, "guide.md");
+
+        app.update(Action::ToggleFolder);
+        assert_shown(&draw(&mut app), "│ └ guide.md");
+    }
+
+    #[test]
+    fn l_opens_and_h_closes_the_folder_under_the_cursor() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Explorer));
+
+        app.update(Action::OpenFolder);
+        app.update(Action::OpenFolder);
+        assert_shown(&draw(&mut app), "│ └ guide.md");
+
+        app.update(Action::CloseFolder);
+        app.update(Action::CloseFolder);
+        assert_hidden(&draw(&mut app), "guide.md");
+
+        // `src/` opened by itself because it holds the change; closing it by
+        // hand hides the change and keeps the count on the folder.
+        app.update(Action::SelectNext);
+        app.update(Action::CloseFolder);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "├ ▸ src/");
+        assert_hidden(&terminal, "lane.rs  ");
+        assert!(is_highlighted(&terminal, "├ ▸ src/"));
+    }
+
+    #[test]
+    fn folder_keys_do_nothing_on_a_file_or_outside_the_explorer() {
+        let mut app = app();
+        let before = rows(&draw(&mut app));
+
+        for panel in [Panel::Graph, Panel::Files, Panel::Branches] {
+            app.update(Action::Focus(panel));
+            app.update(Action::OpenFolder);
+            app.update(Action::CloseFolder);
+            app.update(Action::ToggleFolder);
+        }
+        app.update(Action::Focus(Panel::Graph));
+        assert_eq!(rows(&draw(&mut app)), before);
+
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::SelectLast);
+        app.update(Action::ToggleFolder);
+        app.update(Action::CloseFolder);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "└ README.md"));
+        assert_shown(&terminal, "│ │ └ lane.rs");
+    }
+
+    #[test]
+    fn clicking_a_folder_toggles_it() {
+        let mut app = app();
+        let folder = find(&draw(&mut app), "▸ docs/").unwrap();
+
+        left_click(&mut app, folder.x, folder.y);
+        let terminal = draw(&mut app);
+        assert_eq!(app.focus(), Panel::Explorer);
+        assert_shown(&terminal, "│ └ guide.md");
+
+        let file = find(&terminal, "guide.md").unwrap();
+        left_click(&mut app, file.x, file.y);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "│ └ guide.md"));
+        assert_shown(&terminal, "├ ▾ docs/");
+
+        left_click(&mut app, folder.x, folder.y);
+        assert_hidden(&draw(&mut app), "guide.md");
+    }
+
+    #[test]
+    fn folders_set_by_hand_survive_moving_to_another_commit() {
+        let mut app = app_of(same_tree_in_two_commits());
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::OpenFolder);
+        // Past the file that `docs/` now lists, down to `src/`.
+        app.update(Action::SelectNext);
+        app.update(Action::SelectNext);
+        app.update(Action::CloseFolder);
+
+        go_to_commit(&mut app, 1);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "0 changed in d1");
+        assert_shown(&terminal, "│ └ guide.md");
+        assert_shown(&terminal, "├ ▸ src/");
+
+        go_to_commit(&mut app, 0);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "│ └ guide.md");
+        assert_shown(&terminal, "├ ▸ src/");
+        assert_hidden(&terminal, "lane.rs  ");
+    }
+
+    #[test]
+    fn folders_set_by_hand_belong_to_their_project() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::OpenFolder);
+
+        for _ in 0..2 {
+            app.update(Action::OpenProjects);
+            app.update(Action::SelectNext);
+            app.update(Action::SelectFirst);
+            if app.picker.as_ref().and_then(Picker::selected) == Some(app.repository.root()) {
+                app.update(Action::SelectNext);
+            }
+            app.update(Action::Confirm);
+        }
+
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "/work/gitfork");
+        assert_shown(&terminal, "│ └ guide.md");
+    }
+
+    #[test]
+    fn explorer_cursor_stays_on_its_entry_when_the_tree_changes_around_it() {
+        let mut app = app_of(same_tree_in_two_commits());
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::SelectLast);
+        assert!(is_highlighted(&draw(&mut app), "└ README.md"));
+
+        // `d1` changed nothing, so `src/` closes and the file moves up.
+        go_to_commit(&mut app, 1);
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, "├ ▸ src/");
+        assert!(is_highlighted(&terminal, "└ README.md"));
+    }
+
+    #[test]
+    fn folder_opened_by_hand_lists_every_file_while_the_tree_folds_the_rest() {
+        let mut repository = repository();
+        let mut files: Vec<PathBuf> = (0..50)
+            .map(|number| PathBuf::from(format!("lib/f{number:02}.rs")))
+            .collect();
+        files.extend(["src/a.rs", "src/b.rs", "src/graph/lane.rs"].map(PathBuf::from));
+        repository.files.insert(hash("d2"), files);
+        let mut app = app_of(repository);
+        app.update(Action::Focus(Panel::Explorer));
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "├ ▸ lib/");
+        assert_shown(&terminal, "  └ b.rs");
+
+        // Fifty more rows do not fit, so the tree folds the unchanged files
+        // of `src/`, but not those of the folder opened by hand.
+        app.update(Action::OpenFolder);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "├ ▾ lib/"));
+        assert_shown(&terminal, "│ ├ f00.rs");
+        assert_hidden(&terminal, " unchanged file");
+
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "│ └ f49.rs");
+        assert_shown(&terminal, "└ 2 unchanged files");
+        assert_hidden(&terminal, "b.rs");
     }
 
     #[test]

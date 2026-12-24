@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
@@ -48,84 +49,119 @@ pub enum TreeLineKind {
     Unchanged,
 }
 
-/// Flattens the tree into rows. A directory is opened only when something
+/// Folders the user opened or closed by hand, by their path from the root of
+/// the project. A folder that is not here is open when it holds a change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folds {
+    by_hand: HashMap<PathBuf, bool>,
+}
+
+impl Folds {
+    pub fn set(&mut self, folder: &Path, open: bool) {
+        self.by_hand.insert(folder.to_path_buf(), open);
+    }
+
+    /// What the user chose for `folder`, if anything.
+    pub fn choice(&self, folder: &Path) -> Option<bool> {
+        self.by_hand.get(folder).copied()
+    }
+}
+
+/// Flattens the tree into rows. A directory is opened when something
 /// inside it changed, so the changes are in view without the rest of the
-/// project pushing them off screen.
+/// project pushing them off screen, unless `folds` says otherwise.
 ///
 /// A `compact` tree also folds the unchanged files of every directory into
-/// one row, for projects too large to list in full.
-pub fn tree_lines(entries: &[TreeEntry], compact: bool) -> Vec<TreeLine> {
-    let mut lines = Vec::new();
-    walk(entries, "", Path::new(""), compact, &mut lines);
-    lines
+/// one row, for projects too large to list in full. A directory opened by
+/// hand is the exception: it lists every file it holds.
+pub fn tree_lines(entries: &[TreeEntry], compact: bool, folds: &Folds) -> Vec<TreeLine> {
+    let mut walk = Walk {
+        compact,
+        folds,
+        lines: Vec::new(),
+    };
+    walk.directory(entries, "", Path::new(""), false);
+    walk.lines
 }
 
 /// The rows the Explorer lists when `room` of them fit on screen: the whole
 /// tree, or the compact one when the whole tree would need scrolling.
-pub fn tree(entries: &[TreeEntry], room: usize) -> Vec<TreeLine> {
-    let whole = tree_lines(entries, false);
+pub fn tree(entries: &[TreeEntry], room: usize, folds: &Folds) -> Vec<TreeLine> {
+    let whole = tree_lines(entries, false, folds);
     if whole.len() > room {
-        tree_lines(entries, true)
+        tree_lines(entries, true, folds)
     } else {
         whole
     }
 }
 
-fn walk(
-    entries: &[TreeEntry],
-    prefix: &str,
-    directory: &Path,
+struct Walk<'a> {
     compact: bool,
-    lines: &mut Vec<TreeLine>,
-) {
-    let unchanged = |entry: &&TreeEntry| matches!(entry.kind, TreeEntryKind::File { change: None });
-    let folded = if compact {
-        entries.iter().filter(unchanged).count()
-    } else {
-        0
-    };
-    let listed: Vec<&TreeEntry> = entries
-        .iter()
-        .filter(|entry| folded == 0 || !unchanged(entry))
-        .collect();
+    folds: &'a Folds,
+    lines: Vec<TreeLine>,
+}
 
-    for (position, entry) in listed.iter().enumerate() {
-        let last = position + 1 == listed.len() && folded == 0;
-        let guides = format!("{prefix}{}", if last { "└ " } else { "├ " });
-        let path = directory.join(&entry.name);
+impl Walk<'_> {
+    /// Adds the rows of the directory at `path`. `opened_by_hand` keeps its
+    /// unchanged files listed in a compact tree.
+    fn directory(
+        &mut self,
+        entries: &[TreeEntry],
+        prefix: &str,
+        path: &Path,
+        opened_by_hand: bool,
+    ) {
+        let unchanged =
+            |entry: &&TreeEntry| matches!(entry.kind, TreeEntryKind::File { change: None });
+        let folded = if self.compact && !opened_by_hand {
+            entries.iter().filter(unchanged).count()
+        } else {
+            0
+        };
+        let listed: Vec<&TreeEntry> = entries
+            .iter()
+            .filter(|entry| folded == 0 || !unchanged(entry))
+            .collect();
 
-        match &entry.kind {
-            TreeEntryKind::File { change } => lines.push(TreeLine {
-                guides,
-                name: entry.name.clone(),
-                path,
-                kind: TreeLineKind::File { change: *change },
-            }),
-            TreeEntryKind::Directory { children } => {
-                let changed = changed_files(entry);
-                let expanded = changed > 0;
-                lines.push(TreeLine {
+        for (position, entry) in listed.iter().enumerate() {
+            let last = position + 1 == listed.len() && folded == 0;
+            let guides = format!("{prefix}{}", if last { "└ " } else { "├ " });
+            let path = path.join(&entry.name);
+
+            match &entry.kind {
+                TreeEntryKind::File { change } => self.lines.push(TreeLine {
                     guides,
-                    name: format!("{}/", entry.name),
-                    path: path.clone(),
-                    kind: TreeLineKind::Directory { expanded, changed },
-                });
-                if expanded {
-                    let below = format!("{prefix}{}", if last { "  " } else { "│ " });
-                    walk(children, &below, &path, compact, lines);
+                    name: entry.name.clone(),
+                    path,
+                    kind: TreeLineKind::File { change: *change },
+                }),
+                TreeEntryKind::Directory { children } => {
+                    let changed = changed_files(entry);
+                    let choice = self.folds.choice(&path);
+                    let expanded = choice.unwrap_or(changed > 0);
+                    self.lines.push(TreeLine {
+                        guides,
+                        name: format!("{}/", entry.name),
+                        path: path.clone(),
+                        kind: TreeLineKind::Directory { expanded, changed },
+                    });
+                    if expanded {
+                        let below = format!("{prefix}{}", if last { "  " } else { "│ " });
+                        self.directory(children, &below, &path, choice == Some(true));
+                    }
                 }
             }
         }
-    }
 
-    if folded > 0 {
-        let files = if folded == 1 { "file" } else { "files" };
-        lines.push(TreeLine {
-            guides: format!("{prefix}└ "),
-            name: format!("{folded} unchanged {files}"),
-            path: directory.to_path_buf(),
-            kind: TreeLineKind::Unchanged,
-        });
+        if folded > 0 {
+            let files = if folded == 1 { "file" } else { "files" };
+            self.lines.push(TreeLine {
+                guides: format!("{prefix}└ "),
+                name: format!("{folded} unchanged {files}"),
+                path: path.to_path_buf(),
+                kind: TreeLineKind::Unchanged,
+            });
+        }
     }
 }
 
@@ -276,7 +312,7 @@ mod tests {
             deleted_lines: 1,
         }];
 
-        let lines = tree_lines(&project_tree(&files, &changes), false);
+        let lines = tree_lines(&project_tree(&files, &changes), false, &Folds::default());
 
         assert_eq!(
             drawn(&lines),
@@ -327,7 +363,7 @@ mod tests {
             deleted_lines: 0,
         }];
 
-        let lines = tree_lines(&project_tree(&files, &changes), false);
+        let lines = tree_lines(&project_tree(&files, &changes), false, &Folds::default());
 
         // Directories sort before files, so `z/` comes first and `a.txt` closes the list.
         assert_eq!(
@@ -353,7 +389,7 @@ mod tests {
             deleted_lines: 0,
         }];
 
-        let lines = tree_lines(&project_tree(&files, &changes), true);
+        let lines = tree_lines(&project_tree(&files, &changes), true, &Folds::default());
 
         assert_eq!(
             drawn(&lines),
@@ -366,5 +402,87 @@ mod tests {
             ]
         );
         assert_eq!(lines[3].kind, TreeLineKind::Unchanged);
+    }
+
+    /// `docs/` and `src/` with two unchanged files each, one change in `src/`.
+    fn two_folders() -> Vec<TreeEntry> {
+        let files = [
+            "docs/guide.md",
+            "docs/notes.md",
+            "src/a.rs",
+            "src/b.rs",
+            "src/changed.rs",
+        ]
+        .map(PathBuf::from);
+        let changes = [FileChange {
+            path: PathBuf::from("src/changed.rs"),
+            kind: ChangeKind::Modified,
+            added_lines: 1,
+            deleted_lines: 0,
+        }];
+        project_tree(&files, &changes)
+    }
+
+    #[test]
+    fn folder_closed_by_hand_hides_its_change_and_one_opened_by_hand_lists_its_files() {
+        let mut folds = Folds::default();
+        folds.set(Path::new("docs"), true);
+        folds.set(Path::new("src"), false);
+
+        let lines = tree_lines(&two_folders(), false, &folds);
+
+        assert_eq!(
+            drawn(&lines),
+            ["├ docs/", "│ ├ guide.md", "│ └ notes.md", "└ src/"]
+        );
+        assert_eq!(
+            lines[3].kind,
+            TreeLineKind::Directory {
+                expanded: false,
+                changed: 1
+            }
+        );
+        assert_eq!(lines[1].path, Path::new("docs/guide.md"));
+    }
+
+    #[test]
+    fn compact_tree_lists_every_file_of_a_folder_opened_by_hand() {
+        let mut folds = Folds::default();
+        folds.set(Path::new("docs"), true);
+
+        let lines = tree_lines(&two_folders(), true, &folds);
+
+        // `src/` opened by itself, so its unchanged files stay folded.
+        assert_eq!(
+            drawn(&lines),
+            [
+                "├ docs/",
+                "│ ├ guide.md",
+                "│ └ notes.md",
+                "└ src/",
+                "  ├ changed.rs",
+                "  └ 2 unchanged files",
+            ]
+        );
+        assert_eq!(lines[5].path, Path::new("src"));
+        assert!(!lines[5].is_same_entry(&lines[3]));
+    }
+
+    #[test]
+    fn tree_folds_only_when_it_does_not_fit_the_room() {
+        let entries = two_folders();
+        let folds = Folds::default();
+
+        // docs/, src/ and its three files.
+        assert_eq!(tree(&entries, 5, &folds).len(), 5);
+        assert_eq!(
+            drawn(&tree(&entries, 4, &folds)),
+            [
+                "├ docs/",
+                "└ src/",
+                "  ├ changed.rs",
+                "  └ 2 unchanged files"
+            ]
+        );
     }
 }

@@ -27,6 +27,10 @@ pub enum Action {
     Confirm,
     /// Dismiss what is open.
     Cancel,
+    /// Open, close or flip the folder under the cursor of the Explorer.
+    OpenFolder,
+    CloseFolder,
+    ToggleFolder,
 }
 
 pub fn action_for(key: &KeyEvent) -> Option<Action> {
@@ -45,6 +49,9 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('G') | KeyCode::End => Some(Action::SelectLast),
         KeyCode::PageDown => Some(Action::PageDown),
         KeyCode::PageUp => Some(Action::PageUp),
+        KeyCode::Char(' ') => Some(Action::ToggleFolder),
+        KeyCode::Char('l') | KeyCode::Right => Some(Action::OpenFolder),
+        KeyCode::Char('h') | KeyCode::Left => Some(Action::CloseFolder),
         KeyCode::Char('>') => Some(Action::Resize(Resize::Wider)),
         KeyCode::Char('<') => Some(Action::Resize(Resize::Narrower)),
         // `=` is `+` without Shift on most keyboards.
@@ -142,6 +149,21 @@ mod tests {
                 Some(Action::Resize(resize)),
                 "{character}"
             );
+        }
+    }
+
+    #[test]
+    fn space_toggles_a_folder_and_h_and_l_close_and_open_it() {
+        let cases = [
+            (KeyCode::Char(' '), Action::ToggleFolder),
+            (KeyCode::Char('l'), Action::OpenFolder),
+            (KeyCode::Right, Action::OpenFolder),
+            (KeyCode::Char('h'), Action::CloseFolder),
+            (KeyCode::Left, Action::CloseFolder),
+        ];
+
+        for (code, action) in cases {
+            assert_eq!(press(code), Some(action), "{code:?}");
         }
     }
 

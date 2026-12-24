@@ -10,7 +10,10 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `G`, `End` | Go to the last row |
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
-| `Enter` | On a branch or a version: select its commit in the graph |
+| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it |
+| `Space` | Open or close the folder under the cursor of the Explorer |
+| `l`, `Right` | Open the folder under the cursor of the Explorer |
+| `h`, `Left` | Close the folder under the cursor of the Explorer |
 | `0` | Focus Graph |
 | `1` | Focus Status |
 | `2` | Focus Branches |
@@ -43,6 +46,19 @@ Branches the cursor steps over the `LOCAL` and `REMOTE` headings.
 commit is among the loaded ones. On the first row of Versions it selects the
 checked-out commit. On a file it does nothing yet.
 
+## Explorer folders
+
+A folder starts open when it holds a file the selected commit changed, and
+closed otherwise. `Enter`, `Space` or a click flips the folder under the
+cursor; `l` opens it and `h` closes it.
+
+When the whole tree does not fit, the unchanged files of each folder are
+folded into one `N unchanged files` row. A folder opened by hand is the
+exception: it lists every file it holds.
+
+What is opened or closed by hand is remembered per project until gitfork
+closes, and stays that way when another commit is selected.
+
 ## Mouse
 
 | Gesture | Action |
@@ -52,6 +68,7 @@ checked-out commit. On a file it does nothing yet.
 | Click inside a panel | Focus it |
 | Click a commit in the graph | Select it |
 | Click a row of a list | Move the cursor of that panel to it |
+| Click a folder in the Explorer | Open or close it |
 | Wheel over the graph | Move the selected commit three at a time |
 | Wheel over a list | Scroll it three rows; the cursor follows only to stay in view |
 
