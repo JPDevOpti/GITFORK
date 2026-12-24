@@ -15,9 +15,20 @@ pub const MIN_GRAPH_HEIGHT: u16 = 5;
 
 const WIDTH_STEP: u16 = 2;
 
+/// Share of the screen width each side column takes by default, in parts per
+/// thousand. Measured on the layout the user set on a full-screen terminal.
+const LEFT_SHARE: u32 = 295;
+const RIGHT_SHARE: u32 = 174;
+/// Below these widths the default columns stop shrinking with the screen.
+const MIN_DEFAULT_LEFT: u16 = 28;
+const MIN_DEFAULT_RIGHT: u16 = 36;
+
 /// The sizes the user can change. Everything else takes the room left over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sizes {
+    /// While true the side columns follow the proportions of the screen and
+    /// `left` and `right` are ignored. Resizing a column by hand turns it off.
+    pub proportional: bool,
     pub left: u16,
     pub right: u16,
     pub status: u16,
@@ -29,8 +40,9 @@ pub struct Sizes {
 impl Default for Sizes {
     fn default() -> Self {
         Self {
-            left: 32,
-            right: 48,
+            proportional: true,
+            left: 78,
+            right: 46,
             status: 5,
             branches: 12,
             versions: 6,
@@ -73,10 +85,25 @@ pub enum Resize {
 }
 
 impl Sizes {
+    /// These sizes with the side columns worked out for `screen`.
+    pub fn resolved(&self, screen: Rect) -> Sizes {
+        if !self.proportional {
+            return *self;
+        }
+        let share =
+            |per_thousand: u32| ((u32::from(screen.width) * per_thousand + 500) / 1000) as u16;
+        Sizes {
+            proportional: false,
+            left: share(LEFT_SHARE).max(MIN_DEFAULT_LEFT),
+            right: share(RIGHT_SHARE).max(MIN_DEFAULT_RIGHT),
+            ..*self
+        }
+    }
+
     /// Lays the regions out on `screen`. Sizes too big for it are reduced for
     /// this layout only, so they come back when the terminal grows again.
     pub fn regions(&self, screen: Rect) -> Regions {
-        let sizes = self.fitted(screen);
+        let sizes = self.resolved(screen).fitted(screen);
         let bar = screen.height.min(1);
         let body_height = body_height(screen);
         let body_y = screen.y + bar;
@@ -129,6 +156,10 @@ impl Sizes {
 
     /// Grows or shrinks `panel`, taking the room from its neighbours.
     pub fn resize(&mut self, panel: Panel, change: Resize, screen: Rect) {
+        // A width set by hand starts from what is on screen and stays put.
+        if matches!(change, Resize::Wider | Resize::Narrower) {
+            *self = self.resolved(screen);
+        }
         let in_left_column = matches!(
             panel,
             Panel::Status | Panel::Branches | Panel::Versions | Panel::Files
@@ -183,6 +214,9 @@ impl Sizes {
     /// Moves `divider` to the mouse position `to`.
     pub fn drag(&mut self, divider: Divider, to: Position, screen: Rect) {
         let regions = self.regions(screen);
+        if matches!(divider, Divider::LeftOfGraph | Divider::RightOfGraph) {
+            *self = self.resolved(screen);
+        }
         // Distance from `edge` to the mouse, counting the cell under it.
         let through = |edge: u16, mouse: u16| (mouse + 1).saturating_sub(edge);
         match divider {
@@ -313,6 +347,66 @@ mod tests {
 
     const SCREEN: Rect = Rect::new(0, 0, 140, 40);
 
+    /// The terminal of the reference screenshot the proportions come from.
+    const FULL_SCREEN: Rect = Rect::new(0, 0, 264, 57);
+
+    #[test]
+    fn default_columns_follow_the_proportions_of_the_reference_screen() {
+        let regions = Sizes::default().regions(FULL_SCREEN);
+
+        assert_eq!(regions.status.width, 78);
+        assert_eq!(regions.graph.width, 140);
+        assert_eq!(regions.explorer.width, 46);
+        // Heights are fixed: they hold a known number of lines.
+        let heights = [
+            regions.status,
+            regions.branches,
+            regions.versions,
+            regions.files,
+        ]
+        .map(|r| r.height);
+        assert_eq!(heights, [5, 12, 6, 32]);
+        assert_eq!((regions.graph.height, regions.commands.height), (48, 7));
+    }
+
+    #[test]
+    fn default_columns_keep_a_usable_width_on_a_narrow_screen() {
+        let regions = Sizes::default().regions(Rect::new(0, 0, 100, 40));
+
+        // 29.5% of 100 columns, and the Explorer at its 36-column floor.
+        assert_eq!(regions.status.width, 30);
+        assert_eq!(regions.explorer.width, 36);
+        assert_eq!(regions.graph.width, 34);
+    }
+
+    #[test]
+    fn columns_resized_by_hand_stop_following_the_screen() {
+        let mut by_key = Sizes::default();
+        by_key.resize(Panel::Explorer, Resize::Wider, FULL_SCREEN);
+        let mut by_mouse = Sizes::default();
+        by_mouse.drag(Divider::LeftOfGraph, Position::new(59, 10), FULL_SCREEN);
+
+        let smaller = Rect::new(0, 0, 200, 50);
+
+        assert_eq!(by_key.regions(smaller).explorer.width, 48);
+        assert_eq!(by_key.regions(smaller).status.width, 78);
+        assert_eq!(by_mouse.regions(smaller).status.width, 60);
+        assert_eq!(by_mouse.regions(smaller).explorer.width, 46);
+    }
+
+    #[test]
+    fn changing_a_height_keeps_the_columns_following_the_screen() {
+        let mut sizes = Sizes::default();
+        sizes.resize(Panel::Status, Resize::Taller, FULL_SCREEN);
+        sizes.drag(Divider::BelowGraph, Position::new(100, 30), FULL_SCREEN);
+
+        let regions = sizes.regions(Rect::new(0, 0, 200, 50));
+
+        assert_eq!(regions.status.width, 59);
+        assert_eq!(regions.explorer.width, 36);
+        assert_eq!(regions.status.height, 6);
+    }
+
     fn sizes_after(panel: Panel, changes: &[Resize]) -> Sizes {
         let mut sizes = Sizes::default();
         for change in changes {
@@ -327,18 +421,18 @@ mod tests {
 
         assert_eq!(regions.top_bar, Rect::new(0, 0, 140, 1));
         assert_eq!(regions.key_bar, Rect::new(0, 39, 140, 1));
-        assert_eq!(regions.status, Rect::new(0, 1, 32, 5));
-        assert_eq!(regions.branches, Rect::new(0, 6, 32, 12));
-        assert_eq!(regions.versions, Rect::new(0, 18, 32, 6));
-        assert_eq!(regions.files, Rect::new(0, 24, 32, 15));
-        assert_eq!(regions.graph, Rect::new(32, 1, 60, 31));
-        assert_eq!(regions.commands, Rect::new(32, 32, 60, 7));
-        assert_eq!(regions.explorer, Rect::new(92, 1, 48, 38));
+        assert_eq!(regions.status, Rect::new(0, 1, 41, 5));
+        assert_eq!(regions.branches, Rect::new(0, 6, 41, 12));
+        assert_eq!(regions.versions, Rect::new(0, 18, 41, 6));
+        assert_eq!(regions.files, Rect::new(0, 24, 41, 15));
+        assert_eq!(regions.graph, Rect::new(41, 1, 63, 31));
+        assert_eq!(regions.commands, Rect::new(41, 32, 63, 7));
+        assert_eq!(regions.explorer, Rect::new(104, 1, 36, 38));
     }
 
     #[test]
     fn wider_and_narrower_change_the_column_of_the_focused_panel() {
-        let default = Sizes::default();
+        let default = Sizes::default().resolved(SCREEN);
 
         assert_eq!(
             sizes_after(Panel::Branches, &[Resize::Wider]).left,
@@ -360,7 +454,7 @@ mod tests {
 
     #[test]
     fn graph_grows_by_taking_from_both_side_columns() {
-        let default = Sizes::default();
+        let default = Sizes::default().resolved(SCREEN);
 
         let wider = sizes_after(Panel::Graph, &[Resize::Wider]);
         assert_eq!(
@@ -377,7 +471,7 @@ mod tests {
 
     #[test]
     fn taller_and_shorter_change_the_height_of_the_focused_panel() {
-        let default = Sizes::default();
+        let default = Sizes::default().resolved(SCREEN);
 
         assert_eq!(
             sizes_after(Panel::Status, &[Resize::Taller]).status,
@@ -406,7 +500,10 @@ mod tests {
             default.commands + 1
         );
         // Explorer already takes the full height.
-        assert_eq!(sizes_after(Panel::Explorer, &[Resize::Taller]), default);
+        assert_eq!(
+            sizes_after(Panel::Explorer, &[Resize::Taller]),
+            Sizes::default()
+        );
     }
 
     #[test]
@@ -476,10 +573,10 @@ mod tests {
         let regions = Sizes::default().regions(SCREEN);
         let at = |x, y| divider_at(&regions, Position::new(x, y));
 
-        assert_eq!(at(31, 10), Some(Divider::LeftOfGraph));
-        assert_eq!(at(32, 10), Some(Divider::LeftOfGraph));
-        assert_eq!(at(91, 20), Some(Divider::RightOfGraph));
-        assert_eq!(at(92, 20), Some(Divider::RightOfGraph));
+        assert_eq!(at(40, 10), Some(Divider::LeftOfGraph));
+        assert_eq!(at(41, 10), Some(Divider::LeftOfGraph));
+        assert_eq!(at(103, 20), Some(Divider::RightOfGraph));
+        assert_eq!(at(104, 20), Some(Divider::RightOfGraph));
         assert_eq!(at(10, 5), Some(Divider::BelowStatus));
         assert_eq!(at(10, 6), Some(Divider::BelowStatus));
         assert_eq!(at(10, 17), Some(Divider::BelowBranches));
@@ -496,8 +593,8 @@ mod tests {
         assert_eq!(at(10, 3), None);
         assert_eq!(at(60, 15), None);
         assert_eq!(at(120, 20), None);
-        assert_eq!(at(31, 0), None);
-        assert_eq!(at(32, 39), None);
+        assert_eq!(at(40, 0), None);
+        assert_eq!(at(41, 39), None);
     }
 
     #[test]

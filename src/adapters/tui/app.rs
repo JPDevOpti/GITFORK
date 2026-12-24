@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn graph_lists_commits_with_labels_author_age_and_hash() {
         // Wide enough for the three labels of the release commit.
-        let terminal = draw_sized(&mut app(), 200, 40);
+        let terminal = draw_sized(&mut app(), 264, 40);
         let screen = rows(&terminal);
         let row_of = |summary: &str| {
             screen
