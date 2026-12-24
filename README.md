@@ -3,8 +3,9 @@
 A terminal UI that maps a git repository as a branch graph: colored lanes per
 branch, with the branches, versions, changed files and project tree around it.
 
-> **Status: skeleton.** The app opens a repository and draws the panel layout.
-> The panels are empty until their features land (see [Roadmap](#roadmap)).
+> **Status: early.** The app opens a repository and draws the panel layout.
+> Commits, branches and tags are already read from disk, but the panels do not
+> show them yet (see [Roadmap](#roadmap)).
 
 ## Quick path
 
@@ -22,7 +23,7 @@ branch, with the branches, versions, changed files and project tree around it.
    cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
    ```
 
-Requires Rust 1.89 or newer and `git` on `PATH`.
+Requires Rust 1.89 or newer. `git` on `PATH` is only needed to run the tests.
 
 ## Screen layout
 
@@ -45,7 +46,7 @@ Requires Rust 1.89 or newer and `git` on `PATH`.
 | `src/domain` | Pure git concepts: commits, branches, tags, file changes |
 | `src/graph` | Lane layout of the commit graph, no I/O |
 | `src/app` | Use cases and the `Repository` port |
-| `src/adapters/git` | `Repository` implemented with the `git` binary |
+| `src/adapters/git` | `Repository` implemented with gitoxide (`gix`), no `git` process |
 | `src/adapters/tui` | Ratatui interface, one module per panel |
 
 Details and the dependency rule: [docs/architecture.md](docs/architecture.md).
@@ -53,7 +54,7 @@ Keys: [docs/keymap.md](docs/keymap.md).
 
 ## Roadmap
 
-- [ ] Read commits, branches and tags from the repository
+- [x] Read commits, branches and tags from the repository
 - [ ] Lane layout algorithm in `src/graph`
 - [ ] Graph drawn with box-drawing characters
 - [ ] Status, Branches, Versions, Files changed and Explorer panels

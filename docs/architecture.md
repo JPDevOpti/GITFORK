@@ -40,7 +40,7 @@ A key press flows one way: `keymap::action_for` → `App::update` → `App::rend
 | Topic | Decision | Why |
 |-------|----------|-----|
 | Language and UI | Rust with Ratatui | No garbage collector; only changed cells are redrawn |
-| Reading the repository | Behind the `Repository` port | The implementation can move from the `git` binary to a library without touching the interface |
+| Reading the repository | gitoxide (`gix`) behind the `Repository` port | Reads in process, with no `git` process per query; the port keeps the interface unaware of it |
 | Writing (merge, rebase, push) | The system `git` | Respects the user's config, hooks and credentials |
 | Graph rendering | Box-drawing characters first, Kitty graphics later | Characters work in every terminal; pixels need protocol support |
 

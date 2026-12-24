@@ -1,115 +1,125 @@
-//! `Repository` backed by the `git` binary found on `PATH`.
+//! `Repository` backed by gitoxide, which reads the repository in process
+//! without starting `git`.
 
+mod log;
+mod refs;
+#[cfg(test)]
+mod testing;
+
+use std::error::Error;
 use std::fmt;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use crate::app::ports::Repository;
+use crate::app::ports::{Repository, RepositoryError};
+use crate::domain::{Branch, Commit, Tag};
 
 #[derive(Debug)]
 pub enum GitError {
-    /// The `git` binary could not be started.
-    GitUnavailable(io::Error),
-    /// The path is not inside a git working tree.
+    /// The path is not inside a git repository.
     NotARepository(PathBuf),
+    /// The repository is bare, so there are no files to show.
+    NoWorkingTree(PathBuf),
 }
 
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GitError::GitUnavailable(source) => write!(f, "could not run git: {source}"),
             GitError::NotARepository(path) => {
                 write!(f, "not a git repository: {}", path.display())
+            }
+            GitError::NoWorkingTree(path) => {
+                write!(f, "repository has no working tree: {}", path.display())
             }
         }
     }
 }
 
-impl std::error::Error for GitError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            GitError::GitUnavailable(source) => Some(source),
-            GitError::NotARepository(_) => None,
-        }
-    }
-}
+impl Error for GitError {}
 
-#[derive(Debug)]
-pub struct GitCli {
+pub struct GitRepository {
+    repo: gix::Repository,
     root: PathBuf,
 }
 
-impl GitCli {
+impl GitRepository {
     /// Opens the repository that contains `path`, which may be any directory
     /// inside the working tree.
     pub fn open(path: &Path) -> Result<Self, GitError> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(["rev-parse", "--show-toplevel"])
-            .output()
-            .map_err(GitError::GitUnavailable)?;
+        let repo = gix::discover(path).map_err(|_| GitError::NotARepository(path.to_path_buf()))?;
+        let workdir = repo
+            .workdir()
+            .ok_or_else(|| GitError::NoWorkingTree(path.to_path_buf()))?;
+        let root = workdir
+            .canonicalize()
+            .unwrap_or_else(|_| workdir.to_path_buf());
 
-        if !output.status.success() {
-            return Err(GitError::NotARepository(path.to_path_buf()));
-        }
-
-        let root = String::from_utf8_lossy(&output.stdout)
-            .trim_end()
-            .to_owned();
-        Ok(Self {
-            root: PathBuf::from(root),
-        })
+        Ok(Self { repo, root })
     }
 }
 
-impl Repository for GitCli {
+impl fmt::Debug for GitRepository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitRepository")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Repository for GitRepository {
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn commits(&self, limit: usize) -> Result<Vec<Commit>, RepositoryError> {
+        log::commits(&self.repo, limit)
+    }
+
+    fn branches(&self) -> Result<Vec<Branch>, RepositoryError> {
+        refs::branches(&self.repo)
+    }
+
+    fn tags(&self) -> Result<Vec<Tag>, RepositoryError> {
+        refs::tags(&self.repo)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::testing::TestRepo;
     use super::*;
     use std::fs;
 
-    fn init_repository(path: &Path) {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(["init", "--quiet"])
-            .status()
-            .expect("git must be installed to run these tests");
-        assert!(status.success());
-    }
-
     #[test]
     fn open_resolves_the_root_from_a_nested_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        init_repository(dir.path());
-        let nested = dir.path().join("src").join("deep");
+        let fixture = TestRepo::new();
+        let nested = fixture.path().join("src").join("deep");
         fs::create_dir_all(&nested).unwrap();
 
-        let repository = GitCli::open(&nested).unwrap();
+        let repository = GitRepository::open(&nested).unwrap();
 
-        assert_eq!(
-            repository.root().canonicalize().unwrap(),
-            dir.path().canonicalize().unwrap()
-        );
+        assert_eq!(repository.root(), fixture.path().canonicalize().unwrap());
     }
 
     #[test]
     fn open_rejects_a_directory_outside_any_repository() {
         let dir = tempfile::tempdir().unwrap();
 
-        let error = GitCli::open(dir.path()).unwrap_err();
+        let error = GitRepository::open(dir.path()).unwrap_err();
 
         assert!(matches!(&error, GitError::NotARepository(path) if path == dir.path()));
         assert_eq!(
             error.to_string(),
             format!("not a git repository: {}", dir.path().display())
         );
+    }
+
+    #[test]
+    fn open_rejects_a_bare_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        TestRepo::git_in(dir.path(), &["init", "--quiet", "--bare"]);
+
+        let error = GitRepository::open(dir.path()).unwrap_err();
+
+        assert!(matches!(&error, GitError::NoWorkingTree(path) if path == dir.path()));
     }
 }

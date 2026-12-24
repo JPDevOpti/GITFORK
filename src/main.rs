@@ -3,7 +3,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use gitfork::adapters::git::GitCli;
+use gitfork::adapters::git::GitRepository;
 use gitfork::adapters::tui::App;
 
 /// Usage: `gitfork [path]`. Opens the repository containing `path`, or the
@@ -24,7 +24,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         None => env::current_dir()?,
     };
 
-    let repository = GitCli::open(&path)?;
+    let repository = GitRepository::open(&path)?;
     let mut app = App::new(&repository);
     ratatui::run(|terminal| app.run(terminal))?;
     Ok(())

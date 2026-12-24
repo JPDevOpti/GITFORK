@@ -6,6 +6,7 @@ rust-version = "1.89"
 description = "Terminal UI that maps a git repository as a branch graph"
 
 [dependencies]
+gix = { version = "0.90.0", default-features = false, features = ["sha1"] }
 ratatui = "0.30.2"
 
 [dev-dependencies]
