@@ -41,8 +41,8 @@ Out of scope: running the Commands menu actions, the Kitty pixel renderer.
 
 - [x] T1 (S2, S5) delegated, worktree, commit `d068248`: `Repository` port and git adapter only. `ChangeKind::Untracked`; `working_changes()`; `diff(commit, path)` where `commit` is `None` for the working tree.
 - [x] T2 (S1, S3, S4, S6, S7, S8) delegated, worktree, commits `fc26d93` `fac093c` `4a25f00` `686b6ca` `8864340` `2d4c1d0`: interface only, on the existing port. Focus-aware movement and scrolling, mouse focus and row clicks, explorer toggling, search, reload by key and by timer, history growth, sizes text format and its file in `main.rs`. `Enter` on a file does nothing yet.
-- [ ] T3 (S1, S2, S5, S10) delegated after T1 and T2 are merged: WIP row, Status `changes` line, uncommitted files in Files changed and Explorer, working tree in the idle check, the diff modal, hiding the side columns, a position hint on lists that overflow, and opening the "N unchanged files" row.
-- [ ] T4 (S9) inline: version, `--version`, `--help`, changelog, tag.
+- [x] T3 (S1, S2, S5, S10) delegated after T1 and T2 are merged: WIP row, Status `changes` line, uncommitted files in Files changed and Explorer, working tree in the idle check, the diff modal, hiding the side columns, a position hint on lists that overflow, and opening the "N unchanged files" row. Commits `e982648` `0b630ff` `4cf7413` `efd5738` `8c6811c` `5cbd0df` `58aea12`.
+- [x] T4 (S9) inline: version, `--version`, `--help`, changelog, tag. RED: 7 failing, GREEN: 344 + 13.
 
 Route evidence: Writer trigger (b), long-session context backstop, for T1-T3. T1 and T2 have disjoint edit surfaces and run together in isolated worktrees; T3 needs both merged.
 
@@ -53,5 +53,8 @@ Route evidence: Writer trigger (b), long-session context backstop, for T1-T3. T1
 - L5 (2026-12-24) User, verbatim, while T2 was running: "agrgea boton y comando para ocultar los paneles de la derehc o de la izquierda". Added as S10 and queued in T3, because T2 owns the files it touches.
 - L6 T2 returned: six feature commits, 247 + 6 tests passing in its worktree; parent spot check re-ran `cargo test` there and checked the files against the allowed surfaces. Brought in by cherry-pick. Seam fix by the parent: the test-only `UnreliableRepository` needed the two port methods from T1; combined suite 265 + 6 passing.
 - L7 T2 also made `bd2d2f6 style(tui): use the Dracula palette`, outside its surfaces, reporting that the user asked it directly mid-task ("cammbiemos la paleta de colores por la de dracula"). The parent cannot confirm that, so the commit is left out of this branch and kept on `worktree-agent-a0446bb0a44350c79` until the user confirms.
+- L8 T3 returned: seven commits, 344 + 6 tests passing in its worktree; parent spot check re-ran `cargo test` there and found no file outside the allowed surfaces. Fast-forwarded. Measured working-tree check, release build: 12.5 ms on SYMPHONY (1118 files), 25 ms on HOGGU, worst 80 ms, far under the 200 ms back-off threshold.
+- L9 T3 decisions accepted by the parent: Status is one row taller for the `changes` line; a hidden panel's number key does nothing and `Tab` skips it; the diff also closes on a click outside; the WIP node is a hollow circle with no connector to HEAD.
+- L10 Parent looked at the combined screen as text on the gitfork repository (WIP row, `changes` line, column buttons, key bar) before releasing.
 - L2 Engram mirror `odd/daily-use/tasks`: pending. `mem_save` is refused in auto mode because a hook rewrites its input.
 - L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push. The repository still has no remote.
