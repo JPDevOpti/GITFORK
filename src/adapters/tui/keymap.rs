@@ -1,5 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::layout::Resize;
 use super::panels::Panel;
 
 /// What a key press asks the application to do.
@@ -16,6 +17,8 @@ pub enum Action {
     SelectLast,
     PageDown,
     PageUp,
+    /// Resize the focused panel.
+    Resize(Resize),
 }
 
 pub fn action_for(key: &KeyEvent) -> Option<Action> {
@@ -31,6 +34,11 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('G') | KeyCode::End => Some(Action::SelectLast),
         KeyCode::PageDown => Some(Action::PageDown),
         KeyCode::PageUp => Some(Action::PageUp),
+        KeyCode::Char('>') => Some(Action::Resize(Resize::Wider)),
+        KeyCode::Char('<') => Some(Action::Resize(Resize::Narrower)),
+        // `=` is `+` without Shift on most keyboards.
+        KeyCode::Char('+' | '=') => Some(Action::Resize(Resize::Taller)),
+        KeyCode::Char('-') => Some(Action::Resize(Resize::Shorter)),
         KeyCode::Tab => Some(Action::FocusNext),
         KeyCode::BackTab => Some(Action::FocusPrevious),
         KeyCode::Char(digit) => digit
@@ -104,6 +112,25 @@ mod tests {
 
         for (code, action) in cases {
             assert_eq!(press(code), Some(action), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn angle_brackets_and_plus_minus_resize_the_focused_panel() {
+        let cases = [
+            ('>', Resize::Wider),
+            ('<', Resize::Narrower),
+            ('+', Resize::Taller),
+            ('=', Resize::Taller),
+            ('-', Resize::Shorter),
+        ];
+
+        for (character, resize) in cases {
+            assert_eq!(
+                press(KeyCode::Char(character)),
+                Some(Action::Resize(resize)),
+                "{character}"
+            );
         }
     }
 

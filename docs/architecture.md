@@ -31,6 +31,7 @@ repository and hands it to the interface as a `Repository`.
 | `adapters/tui/app.rs` | Holds state; `update` changes it and `refresh` loads the selected commit |
 | `adapters/tui/details.rs` | Files and project tree of the selected commit |
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action` |
+| `adapters/tui/layout.rs` | Where each region goes; resizing by key or by dragging a border |
 | `adapters/tui/panels/*.rs` | Pure `render` functions, one per screen region |
 | `adapters/tui/theme.rs` | Colors |
 
@@ -51,5 +52,5 @@ The repository is read once into `app::Snapshot` at start; panels never touch it
 
 1. Add a variant to `Panel` in `adapters/tui/panels/mod.rs`, with its number and label.
 2. Create `adapters/tui/panels/<name>.rs` with a `render` function.
-3. Give it an area in `App::render`.
+3. Give it an area in `layout::Regions` and draw it in `App::render`.
 4. Extend the layout tests in `adapters/tui/app.rs`.

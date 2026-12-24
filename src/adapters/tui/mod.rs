@@ -6,6 +6,7 @@
 pub mod app;
 pub mod details;
 pub mod keymap;
+pub mod layout;
 pub mod panels;
 pub mod theme;
 

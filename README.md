@@ -16,7 +16,8 @@ branch, with the branches, versions, changed files and project tree around it.
    cargo run -- <path>  # another repository
    ```
 
-2. Press `j`/`k` to move through the commits, `q` to quit. All keys: [docs/keymap.md](docs/keymap.md).
+2. Press `j`/`k` to move through the commits, `q` to quit. Drag a border with the
+   mouse to resize panels. All keys: [docs/keymap.md](docs/keymap.md).
 3. Run the checks:
 
    ```sh

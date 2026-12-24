@@ -1,14 +1,17 @@
 use std::io;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::crossterm::event::{
+    self, Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::Block;
 use ratatui::{DefaultTerminal, Frame};
 
 use super::details::Details;
 use super::keymap::{self, Action};
+use super::layout::{self, Divider, Regions, Sizes};
 use super::panels::{self, Panel, graph, short};
 use super::theme::Theme;
 use crate::app::Snapshot;
@@ -18,8 +21,10 @@ use crate::app::ports::{Repository, RepositoryError};
 /// loaded on demand.
 pub const COMMIT_LIMIT: usize = 5000;
 
-const LEFT_COLUMN_WIDTH: u16 = 32;
-const RIGHT_COLUMN_WIDTH: u16 = 36;
+/// Commits the mouse wheel moves the selection by.
+const WHEEL_STEP: usize = 3;
+/// Screen assumed until the first frame is drawn.
+const INITIAL_SCREEN: Rect = Rect::new(0, 0, 160, 48);
 
 /// State of the interface and the only place that changes it.
 #[derive(Debug)]
@@ -33,6 +38,13 @@ pub struct App<R> {
     /// Commits the graph showed the last time it was drawn; one page.
     page: usize,
     details: Option<Details>,
+    sizes: Sizes,
+    /// Size of the terminal and where each region was last drawn; resizing
+    /// and the mouse work on these.
+    screen: Rect,
+    regions: Regions,
+    /// The border being dragged with the mouse, if any.
+    dragging: Option<Divider>,
     focus: Panel,
     running: bool,
     theme: Theme,
@@ -56,6 +68,10 @@ impl<R: Repository> App<R> {
             scroll: 0,
             page: 1,
             details: None,
+            sizes: Sizes::default(),
+            screen: INITIAL_SCREEN,
+            regions: Sizes::default().regions(INITIAL_SCREEN),
+            dragging: None,
             focus: Panel::Graph,
             running: true,
             theme: Theme::default(),
@@ -98,6 +114,35 @@ impl<R: Repository> App<R> {
             Action::SelectLast => self.selected = last,
             Action::PageDown => self.selected = (self.selected + page).min(last),
             Action::PageUp => self.selected = self.selected.saturating_sub(page),
+            Action::Resize(change) => self.sizes.resize(self.focus, change, self.screen),
+        }
+    }
+
+    /// Where each region was drawn on the last frame.
+    pub fn regions(&self) -> &Regions {
+        &self.regions
+    }
+
+    /// Dragging a border with the left button resizes the panels around it;
+    /// the wheel moves the selected commit.
+    pub fn mouse(&mut self, mouse: MouseEvent) {
+        let at = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.dragging = layout::divider_at(&self.regions, at);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(divider) = self.dragging {
+                    self.sizes.drag(divider, at, self.screen);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.dragging = None,
+            MouseEventKind::ScrollDown => {
+                let last = self.snapshot.commits.len().saturating_sub(1);
+                self.selected = (self.selected + WHEEL_STEP).min(last);
+            }
+            MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(WHEEL_STEP),
+            _ => {}
         }
     }
 
@@ -116,11 +161,14 @@ impl<R: Repository> App<R> {
         while self.running {
             terminal.draw(|frame| self.render(frame))?;
 
-            if let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-                && let Some(action) = keymap::action_for(&key)
-            {
-                self.update(action);
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if let Some(action) = keymap::action_for(&key) {
+                        self.update(action);
+                    }
+                }
+                Event::Mouse(mouse) => self.mouse(mouse),
+                _ => {}
             }
             // While a key is held down more presses are already waiting;
             // details are loaded once the selection settles.
@@ -137,30 +185,12 @@ impl<R: Repository> App<R> {
         let base = Style::new().bg(theme.background).fg(theme.text);
         frame.render_widget(Block::new().style(base), screen);
 
-        let [top, body, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(screen);
-        let [left, center, right] = Layout::horizontal([
-            Constraint::Length(LEFT_COLUMN_WIDTH),
-            Constraint::Min(0),
-            Constraint::Length(RIGHT_COLUMN_WIDTH),
-        ])
-        .areas(body);
-        let [status, branches, versions, files] = Layout::vertical([
-            Constraint::Length(5),
-            Constraint::Length(12),
-            Constraint::Length(6),
-            Constraint::Min(0),
-        ])
-        .areas(left);
-        let [graph_area, commands] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(7)]).areas(center);
+        self.screen = screen;
+        self.regions = self.sizes.regions(screen);
+        let regions = self.regions;
 
         // Keep the selected commit inside the rows the graph can show.
-        self.page = graph::visible_rows(graph_area);
+        self.page = graph::visible_rows(regions.graph);
         if self.selected < self.scroll {
             self.scroll = self.selected;
         } else if self.page > 0 && self.selected >= self.scroll + self.page {
@@ -186,44 +216,57 @@ impl<R: Repository> App<R> {
             truncated: snapshot.commits.len() >= COMMIT_LIMIT,
         };
 
-        panels::topbar::render(frame, top, root, snapshot.last_push(), &theme);
+        panels::topbar::render(frame, regions.top_bar, root, snapshot.last_push(), &theme);
         panels::status::render(
             frame,
-            status,
+            regions.status,
             focused(Panel::Status),
             snapshot,
             self.now,
             &theme,
         );
-        panels::branches::render(frame, branches, focused(Panel::Branches), snapshot, &theme);
+        panels::branches::render(
+            frame,
+            regions.branches,
+            focused(Panel::Branches),
+            snapshot,
+            &theme,
+        );
         panels::versions::render(
             frame,
-            versions,
+            regions.versions,
             focused(Panel::Versions),
             snapshot,
             self.now,
             &theme,
         );
-        panels::files::render(frame, files, focused(Panel::Files), details, commit, &theme);
+        panels::files::render(
+            frame,
+            regions.files,
+            focused(Panel::Files),
+            details,
+            commit,
+            &theme,
+        );
         graph::render(
             frame,
-            graph_area,
+            regions.graph,
             focused(Panel::Graph),
             snapshot,
             view,
             &theme,
         );
-        panels::commands::render(frame, commands, &theme);
+        panels::commands::render(frame, regions.commands, &theme);
         panels::explorer::render(
             frame,
-            right,
+            regions.explorer,
             focused(Panel::Explorer),
             &root_name,
             details,
             commit,
             &theme,
         );
-        panels::keybar::render(frame, bottom, &theme);
+        panels::keybar::render(frame, regions.key_bar, &theme);
     }
 }
 
@@ -374,6 +417,87 @@ mod tests {
         app.update(Action::PageDown);
         assert_eq!(app.selected(), 4);
         app.update(Action::PageUp);
+        assert_eq!(app.selected(), 1);
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn resize_keys_change_the_focused_panel() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::Resize(layout::Resize::Wider));
+        app.update(Action::Focus(Panel::Graph));
+        app.update(Action::Resize(layout::Resize::Taller));
+        draw(&mut app);
+
+        let after = app.regions();
+        assert_eq!(after.explorer.width, before.explorer.width + 2);
+        assert_eq!(after.graph.width, before.graph.width - 2);
+        assert_eq!(after.graph.height, before.graph.height + 1);
+        assert_eq!(after.commands.height, before.commands.height - 1);
+    }
+
+    #[test]
+    fn dragging_a_border_with_the_mouse_resizes_the_panels_beside_it() {
+        let mut app = app();
+        draw(&mut app);
+        let border = app.regions().graph.right() - 1;
+
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), border, 10));
+        app.mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border - 12,
+            11,
+        ));
+        app.mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            border - 12,
+            11,
+        ));
+        let terminal = draw(&mut app);
+
+        assert_eq!(app.regions().explorer.x, border - 12);
+        assert_eq!(find(&terminal, "[5] Explorer").unwrap().x, border - 12 + 2);
+
+        // The button is up: moving the mouse no longer resizes anything.
+        app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 60, 11));
+        draw(&mut app);
+        assert_eq!(app.regions().explorer.x, border - 12);
+    }
+
+    #[test]
+    fn dragging_from_inside_a_panel_resizes_nothing() {
+        let mut app = app();
+        draw(&mut app);
+        let before = *app.regions();
+
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 60, 10));
+        app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 90, 20));
+        draw(&mut app);
+
+        assert_eq!(*app.regions(), before);
+    }
+
+    #[test]
+    fn mouse_wheel_moves_the_selected_commit() {
+        let mut app = app();
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, 60, 10));
+        assert_eq!(app.selected(), 3);
+        app.mouse(mouse(MouseEventKind::ScrollDown, 60, 10));
+        assert_eq!(app.selected(), 4);
+        app.mouse(mouse(MouseEventKind::ScrollUp, 60, 10));
         assert_eq!(app.selected(), 1);
     }
 

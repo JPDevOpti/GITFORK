@@ -13,6 +13,7 @@ Branch: `feat/first-version` (from `feat/read-repository`). Delivery strategy: a
 - S6 Explorer panel: "mostrar es explorador de archivos del proyecto con sus carpetas y archivos cambiados tipo tree".
 - S7 Commands panel: "debe ser un menu con lso diferentes comandos  para usar sin tener que escribir el codigo". Out of scope for this version: executing commands that change the repository; the menu is shown but not wired.
 - S8 Top bar: "en esa sección debe decir el ultimo commit subido y por quien en que rama nada mas".
+- S10 Resizing: "sebe permitir hacer mas pequep o mas grande los paneles". Assumption (mine): by dragging a border with the mouse and with keys on the focused panel; sizes last for the session only.
 - S9 Delivery: "cuando tengas la primera versión correlo para yo verlo".
 
 ## Tasks
@@ -23,6 +24,7 @@ Branch: `feat/first-version` (from `feat/read-repository`). Delivery strategy: a
 - [x] T4 (S2-S4, S8) inline: status, branches, versions panels and top bar. Tests alongside.
 - [x] T5 (S5, S6) inline: commit files and project tree (port + git adapter + panels). Adapter half RED/GREEN in T2; panels tested alongside.
 - [x] T6 (S7, S9) inline: commands menu (display only), key bar, run in a Kitty window. Menu shown, not connected; launched in Kitty on a real repository.
+- [x] T7 (S10) inline: resizable panels (`tui/layout.rs`, mouse drag, keys). Layout RED: 10 failing, GREEN: 18. App wiring tested alongside; drag and wheel mutations caught.
 
 Route evidence: all inline; no Writer trigger (units share the port, the snapshot and `App`, so they are not independent).
 
@@ -33,4 +35,5 @@ Route evidence: all inline; no Writer trigger (units share the port, the snapsho
 - L4 Decision: commit details (`changes`, `files`) use the `git` binary, one process per selected commit; gix stays for the bulk reads. Reason: git already yields per-file line counts.
 - L5 Decision: "ultimo commit subido" is read as the newest commit on any remote branch (my interpretation).
 - L6 Checked against real repositories with a throwaway text dump of the screen (SYMPHONY, 404 commits); fixes: adaptive label column, compact explorer tree, clipped status line.
+- L7 (2026-12-24) User, verbatim, with a screenshot of the border between Graph and Explorer: "sebe permitir hacer mas pequep o mas grande los paneles"
 - L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push.
