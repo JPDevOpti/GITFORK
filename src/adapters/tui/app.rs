@@ -13,6 +13,7 @@ use ratatui::{DefaultTerminal, Frame};
 
 use super::cursor::{Cursor, Cursors};
 use super::details::Details;
+use super::diff::Diff;
 use super::keymap::{self, Action};
 use super::layout::{self, Divider, Regions, Side, Sizes};
 use super::panels::explorer::{Folds, TreeLine, TreeLineKind};
@@ -117,6 +118,9 @@ pub struct App<W: Workspace> {
     dragging: Option<Divider>,
     /// The list of projects, while it is open. It takes every key and click.
     picker: Option<Picker>,
+    /// The diff of a file, while it is open. It takes every key and click
+    /// the list of projects does not.
+    diff: Option<Diff>,
     /// The search being typed, or the one kept to move between its matches.
     search: Option<Search>,
     focus: Panel,
@@ -158,6 +162,7 @@ impl<W: Workspace> App<W> {
             regions: sizes.regions(INITIAL_SCREEN),
             dragging: None,
             picker: None,
+            diff: None,
             search: None,
             focus: Panel::Graph,
             running: true,
@@ -171,6 +176,11 @@ impl<W: Workspace> App<W> {
     /// The panel sizes as the user left them, to remember for next time.
     pub fn sizes(&self) -> Sizes {
         self.sizes
+    }
+
+    /// True while the diff of a file is open.
+    pub fn is_showing_diff(&self) -> bool {
+        self.diff.is_some()
     }
 
     /// True while the list of projects is open.
@@ -218,14 +228,22 @@ impl<W: Workspace> App<W> {
     }
 
     /// True while a search is being typed: every printable key is then part
-    /// of the query. The list of projects comes first when it is open.
+    /// of the query. The list of projects and the diff come first when one
+    /// of them is open.
     pub fn is_typing(&self) -> bool {
-        self.picker.is_none() && self.search.as_ref().is_some_and(Search::is_typing)
+        let modal = self.picker.is_some() || self.diff.is_some();
+        !modal && self.search.as_ref().is_some_and(Search::is_typing)
     }
 
+    /// Whatever is open on top takes the action: the list of projects, then
+    /// the diff, then the search being typed. Nothing acts behind it.
     pub fn update(&mut self, action: Action) {
         if self.picker.is_some() {
             self.update_picker(action);
+            return;
+        }
+        if self.diff.is_some() {
+            self.update_diff(action);
             return;
         }
         if self.is_typing() {
@@ -496,9 +514,63 @@ impl<W: Workspace> App<W> {
     }
 
     /// `Enter` and a click on a changed file, in Files changed or in the
-    /// Explorer, end here. The diff of `path` will open from this one place;
-    /// nothing reads diffs yet, so for now it does nothing.
-    fn open_file(&mut self, _path: &Path) {}
+    /// Explorer, end here: the diff of `path` opens. On a commit it is what
+    /// that commit changed; on the row of the working tree, what differs
+    /// from the checked-out commit. A diff that cannot be read opens too,
+    /// to say why.
+    fn open_file(&mut self, path: &Path) {
+        let commit = self.selected_commit();
+        if commit.is_none() && self.snapshot.working_row() != Some(self.selected) {
+            return;
+        }
+        let read = self.repository.diff(commit, path);
+        let title = format!("{} · {}", path.display(), self.selected_label());
+        self.dragging = None;
+        self.diff = Some(Diff::new(title, read.map_err(|error| error.to_string())));
+    }
+
+    /// While the diff is open the movement keys scroll it, and `Esc` or `q`
+    /// close it.
+    fn update_diff(&mut self, action: Action) {
+        let Some(diff) = &mut self.diff else {
+            return;
+        };
+        match action {
+            Action::SelectNext => diff.scroll_by(1),
+            Action::SelectPrevious => diff.scroll_by(-1),
+            Action::PageDown => diff.page_by(1),
+            Action::PageUp => diff.page_by(-1),
+            Action::SelectFirst => diff.scroll_to_start(),
+            Action::SelectLast => diff.scroll_to_end(),
+            Action::Cancel | Action::Quit => self.diff = None,
+            Action::Focus(_)
+            | Action::FocusNext
+            | Action::FocusPrevious
+            | Action::Resize(_)
+            | Action::ToggleColumn(_)
+            | Action::OpenProjects
+            | Action::Confirm
+            | Action::Reload
+            | Action::Search
+            | Action::SearchNext
+            | Action::SearchPrevious
+            | Action::Type(_)
+            | Action::Erase
+            | Action::OpenFolder
+            | Action::CloseFolder
+            | Action::ToggleFolder => {}
+        }
+    }
+
+    /// What the selected row is called in titles: the abbreviated hash of
+    /// its commit, or `WIP` for the working tree.
+    fn selected_label(&self) -> &str {
+        match self.selected_commit() {
+            Some(commit) => short(&commit.hash),
+            None if self.snapshot.working_row() == Some(self.selected) => "WIP",
+            None => "none",
+        }
+    }
 
     fn open_picker(&mut self) {
         // The list takes every key from here on, the query included.
@@ -611,6 +683,15 @@ impl<W: Workspace> App<W> {
                 }
                 MouseEventKind::ScrollDown => picker.move_by(1),
                 MouseEventKind::ScrollUp => picker.move_by(-1),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(diff) = &mut self.diff {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) if !diff.contains(at) => self.diff = None,
+                MouseEventKind::ScrollDown => diff.scroll_by(WHEEL_STEP),
+                MouseEventKind::ScrollUp => diff.scroll_by(-WHEEL_STEP),
                 _ => {}
             }
             return;
@@ -966,12 +1047,7 @@ impl<W: Workspace> App<W> {
         let snapshot = &self.snapshot;
         let cursors = self.cursors;
         let details = self.details();
-        // What the side panels are about: a commit, or the working tree.
-        let commit = match self.selected_commit() {
-            Some(commit) => short(&commit.hash),
-            None if snapshot.working_row() == Some(self.selected) => "WIP",
-            None => "none",
-        };
+        let commit = self.selected_label();
         let root = self.repository.root();
         let root_name = root.file_name().map_or_else(
             || root.display().to_string(),
@@ -1059,7 +1135,9 @@ impl<W: Workspace> App<W> {
                 &theme,
             );
         }
-        let keys = if self.is_typing() {
+        let keys = if self.diff.is_some() {
+            Keys::Reading
+        } else if self.is_typing() {
             Keys::Typing
         } else {
             Keys::Browsing {
@@ -1069,6 +1147,9 @@ impl<W: Workspace> App<W> {
         };
         panels::keybar::render(frame, regions.key_bar, keys, &theme);
 
+        if let Some(diff) = &mut self.diff {
+            diff.render(frame, screen, &theme);
+        }
         if let Some(picker) = &mut self.picker {
             picker.render(frame, screen, self.repository.root(), &theme);
         }
@@ -1109,6 +1190,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::layout::Position;
+    use ratatui::style::Color;
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -2088,18 +2170,21 @@ mod tests {
         let mut app = app();
         let terminal = draw(&mut app);
 
-        for (text, panel) in [
-            ("branch  develop", Panel::Status),
-            ("REMOTE", Panel::Branches),
-            ("+2 since v0.2.0", Panel::Versions),
-            ("+4 -1", Panel::Files),
-            ("MESSAGE", Panel::Graph),
-            ("1 changed in d2", Panel::Explorer),
+        // In Files changed the click goes below its only file, which a
+        // click would open.
+        for (text, below, panel) in [
+            ("branch  develop", 0, Panel::Status),
+            ("REMOTE", 0, Panel::Branches),
+            ("+2 since v0.2.0", 0, Panel::Versions),
+            ("+4 -1", 1, Panel::Files),
+            ("MESSAGE", 0, Panel::Graph),
+            ("1 changed in d2", 0, Panel::Explorer),
         ] {
             let at = find(&terminal, text).unwrap();
-            left_click(&mut app, at.x, at.y);
+            left_click(&mut app, at.x, at.y + below);
             assert_eq!(app.focus(), panel, "{text}");
         }
+        assert!(!app.is_showing_diff());
 
         // The Commands menu and the bars are not panels.
         let commands = find(&terminal, "checkout").unwrap();
@@ -2217,20 +2302,394 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_file_does_nothing_yet() {
+    fn enter_on_an_unchanged_file_does_nothing() {
         let mut app = app();
 
-        app.update(Action::Focus(Panel::Files));
-        app.update(Action::Confirm);
         app.update(Action::Focus(Panel::Explorer));
         app.update(Action::SelectLast);
         app.update(Action::Confirm);
         let terminal = draw(&mut app);
 
+        assert!(!app.is_showing_diff());
         assert!(is_highlighted(&terminal, "└ README.md"));
         assert_eq!(app.selected(), 0);
         assert!(app.is_running());
         assert_shown(&terminal, "[4] Files changed · d2");
+    }
+
+    const LANE_DIFF: &str = "\
+diff --git a/src/graph/lane.rs b/src/graph/lane.rs
+index 1111111..2222222 100644
+--- a/src/graph/lane.rs
++++ b/src/graph/lane.rs
+@@ -1,4 +1,5 @@
+ pub struct Lane(pub usize);
+-// old note
++// new note
++// second note
+ 
+@@ -10,2 +11,2 @@ impl Lane {
+-    fn old() {}
++    fn new() {}
+";
+
+    /// The sample repository with the diff of the file `d2` changed.
+    fn with_diff() -> FakeRepository {
+        let mut repository = repository();
+        let file = PathBuf::from("src/graph/lane.rs");
+        repository
+            .diffs
+            .insert((Some(hash("d2")), file), LANE_DIFF.to_owned());
+        repository
+    }
+
+    /// The colors of the first cell of `text` on screen.
+    fn colors(terminal: &Terminal<TestBackend>, text: &str) -> (Color, Color) {
+        let at = find(terminal, text)
+            .unwrap_or_else(|| panic!("{text:?} is not on screen:\n{}", rows(terminal).join("\n")));
+        let cell = &terminal.backend().buffer()[at];
+        (cell.fg, cell.bg)
+    }
+
+    #[test]
+    fn enter_on_a_changed_file_opens_its_diff() {
+        let mut app = app_of(with_diff());
+        app.update(Action::Focus(Panel::Files));
+        assert!(!app.is_showing_diff());
+
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert!(app.is_showing_diff());
+        assert_shown(&terminal, " src/graph/lane.rs · d2 ");
+        for line in [
+            "diff --git a/src/graph/lane.rs b/src/graph/lane.rs",
+            "@@ -1,4 +1,5 @@",
+            " pub struct Lane(pub usize);",
+            "-// old note",
+            "+// new note",
+            "@@ -10,2 +11,2 @@ impl Lane {",
+            "+    fn new() {}",
+        ] {
+            assert_shown(&terminal, line);
+        }
+        // The lines keep the order of the diff.
+        let removed = find(&terminal, "-// old note").unwrap();
+        let added = find(&terminal, "+// new note").unwrap();
+        assert_eq!((removed.x, removed.y + 1), (added.x, added.y));
+    }
+
+    #[test]
+    fn diff_colors_added_and_removed_lines_and_highlights_hunk_headers() {
+        let mut app = app_of(with_diff());
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+        let theme = Theme::default();
+
+        assert_eq!(colors(&terminal, "+// new note").0, theme.added);
+        assert_eq!(colors(&terminal, "+    fn new() {}").0, theme.added);
+        assert_eq!(colors(&terminal, "-// old note").0, theme.deleted);
+        assert_eq!(
+            colors(&terminal, "@@ -1,4 +1,5 @@"),
+            (theme.accent, theme.selection)
+        );
+        assert_eq!(
+            colors(&terminal, "@@ -10,2 +11,2 @@"),
+            (theme.accent, theme.selection)
+        );
+        // The names of the two files are not removed and added lines.
+        assert_eq!(colors(&terminal, "--- a/src/graph/lane.rs").0, theme.dim);
+        assert_eq!(colors(&terminal, "+++ b/src/graph/lane.rs").0, theme.dim);
+        assert_eq!(
+            colors(&terminal, " pub struct Lane(pub usize);"),
+            (theme.text, theme.background)
+        );
+    }
+
+    #[test]
+    fn enter_or_a_click_on_a_changed_file_opens_its_diff_from_either_panel() {
+        type Open = fn(&mut App<FakeWorkspace>);
+        let ways: [Open; 3] = [
+            |app| {
+                // `docs/`, `src/`, `graph/`, then the file.
+                app.update(Action::Focus(Panel::Explorer));
+                for _ in 0..3 {
+                    app.update(Action::SelectNext);
+                }
+                app.update(Action::Confirm);
+            },
+            |app| {
+                let file = find(&draw(app), "│ │ └ lane.rs").unwrap();
+                left_click(app, file.x, file.y);
+            },
+            |app| {
+                let file = find(&draw(app), "M lane.rs").unwrap();
+                left_click(app, file.x, file.y);
+            },
+        ];
+
+        for open in ways {
+            let mut app = app_of(with_diff());
+            open(&mut app);
+            let terminal = draw(&mut app);
+
+            assert!(app.is_showing_diff());
+            assert_shown(&terminal, " src/graph/lane.rs · d2 ");
+            assert_shown(&terminal, "+// second note");
+        }
+    }
+
+    #[test]
+    fn diff_on_the_wip_row_compares_the_working_tree_with_head() {
+        let mut repository = dirty();
+        let file = PathBuf::from("README.md");
+        repository.diffs.insert(
+            (None, file.clone()),
+            "@@ -1 +1 @@\n-# gitfork\n+# gitfork, uncommitted\n".to_owned(),
+        );
+        repository.diffs.insert(
+            (Some(hash("d2")), file),
+            "@@ -1 +1 @@\n+# as committed in d2\n".to_owned(),
+        );
+        let mut app = app_of(repository);
+        app.update(Action::SelectFirst);
+        app.refresh();
+
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, " README.md · WIP ");
+        assert_shown(&terminal, "+# gitfork, uncommitted");
+        assert_hidden(&terminal, "as committed in d2");
+    }
+
+    /// The sample repository whose changed file has a diff of a hundred
+    /// lines, `line 001` to `line 100`, under one hunk header.
+    fn long_diff() -> FakeRepository {
+        let mut repository = repository();
+        let lines: String = (1..=100).map(|line| format!("+line {line:03}\n")).collect();
+        repository.diffs.insert(
+            (Some(hash("d2")), PathBuf::from("src/graph/lane.rs")),
+            format!("@@ -0,0 +1,100 @@\n{lines}"),
+        );
+        repository
+    }
+
+    #[test]
+    fn diff_scrolls_with_the_movement_keys() {
+        let mut app = app_of(long_diff());
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::Confirm);
+        // A screen of 40 rows leaves the modal 34 lines.
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "@@ -0,0 +1,100 @@");
+        assert_shown(&terminal, "+line 033");
+        assert_hidden(&terminal, "+line 034");
+        assert_shown(&terminal, " 34/101 ");
+
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "+line 001");
+        assert_shown(&terminal, "+line 002");
+        assert_shown(&terminal, "+line 035");
+
+        press(&mut app, KeyCode::Char('k'));
+        assert_shown(&draw(&mut app), "+line 001");
+        press(&mut app, KeyCode::PageDown);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "+line 034");
+        assert_shown(&terminal, "+line 035");
+        assert_shown(&terminal, "+line 068");
+        app.key(&KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_shown(&draw(&mut app), "+line 001");
+
+        press(&mut app, KeyCode::Char('G'));
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "+line 100");
+        assert_shown(&terminal, "+line 067");
+        assert_hidden(&terminal, "+line 066");
+        assert_shown(&terminal, " 101/101 ");
+        press(&mut app, KeyCode::Char('j'));
+        assert_shown(&draw(&mut app), "+line 067");
+
+        press(&mut app, KeyCode::Char('g'));
+        assert_shown(&draw(&mut app), "@@ -0,0 +1,100 @@");
+        // Nothing behind the diff moved.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.selected(), 0);
+        assert!(is_highlighted(&draw(&mut app), "M lane.rs"));
+    }
+
+    #[test]
+    fn diff_scrolls_with_the_wheel() {
+        let mut app = app_of(long_diff());
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::Confirm);
+        draw(&mut app);
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, 70, 20));
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "+line 002");
+        assert_shown(&terminal, "+line 003");
+        app.mouse(mouse(MouseEventKind::ScrollUp, 70, 20));
+        assert_shown(&draw(&mut app), "+line 001");
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn escape_or_q_closes_the_diff_and_keeps_gitfork_running() {
+        for close in [KeyCode::Esc, KeyCode::Char('q')] {
+            let mut app = app_of(with_diff());
+            app.update(Action::Focus(Panel::Files));
+            app.update(Action::Confirm);
+
+            press(&mut app, close);
+            let terminal = draw(&mut app);
+
+            assert!(!app.is_showing_diff());
+            assert!(app.is_running());
+            assert_hidden(&terminal, "+// new note");
+            assert_eq!(app.focus(), Panel::Files);
+        }
+
+        // With nothing open, `q` quits as before.
+        let mut app = app();
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.is_running());
+    }
+
+    #[test]
+    fn diff_takes_every_key_while_it_is_open() {
+        let mut app = app_of(with_diff());
+        commit_elsewhere(&mut app.repository);
+        app.update(Action::Focus(Panel::Files));
+        draw(&mut app);
+        let before = (*app.regions(), app.sizes());
+        app.update(Action::Confirm);
+
+        for key in ['o', '/', 'x', '[', ']', '2', '>', '+', 'n', ' ', 'l'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        for key in [KeyCode::Tab, KeyCode::Enter, KeyCode::F(5), KeyCode::Right] {
+            press(&mut app, key);
+        }
+        draw(&mut app);
+
+        assert!(app.is_showing_diff());
+        assert!(!app.is_choosing_project());
+        assert!(!app.is_typing());
+        assert_eq!(app.focus(), Panel::Files);
+        assert_eq!((*app.regions(), app.sizes()), before);
+        press(&mut app, KeyCode::Esc);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "commit d3");
+        assert_hidden(&terminal, "/x");
+    }
+
+    #[test]
+    fn diff_takes_every_click_while_it_is_open() {
+        // A diff long enough for the modal to cover the panels.
+        let mut app = app_of(long_diff());
+        let terminal = draw(&mut app);
+        let commit = find(&terminal, "commit m2").unwrap();
+        let border = app.regions().graph.right() - 1;
+        let before = *app.regions();
+        let file = find(&terminal, "M lane.rs").unwrap();
+        left_click(&mut app, file.x, file.y);
+        draw(&mut app);
+
+        // Inside the modal: nothing behind it is clicked or dragged.
+        left_click(&mut app, commit.x, commit.y);
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), border, 10));
+        app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 70, 10));
+        app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 70, 10));
+        draw(&mut app);
+        assert!(app.is_showing_diff());
+        assert_eq!(app.selected(), 0);
+        assert_eq!(app.focus(), Panel::Files);
+        assert_eq!(*app.regions(), before);
+
+        // Outside it, on the top bar: the click only closes the diff.
+        let path = find(&terminal, "/work/gitfork").unwrap();
+        left_click(&mut app, path.x, path.y);
+        assert!(!app.is_showing_diff());
+        assert!(!app.is_choosing_project());
+        assert_shown(&draw(&mut app), "[4] Files changed · d2");
+    }
+
+    #[test]
+    fn empty_diff_says_so() {
+        // The repository has no diff to give for the file.
+        let mut app = app();
+        app.update(Action::Focus(Panel::Files));
+
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert!(app.is_showing_diff());
+        assert_shown(&terminal, " src/graph/lane.rs · d2 ");
+        assert_shown(&terminal, "no differences to show");
+        assert_hidden(&terminal, "/1 ");
+    }
+
+    #[test]
+    fn diff_that_cannot_be_read_shows_the_reason_in_the_modal() {
+        let workspace = Unreliable::default();
+        let repository = workspace.repository();
+        let mut app = App::new(workspace.clone(), repository, NOW, Sizes::default()).unwrap();
+        app.update(Action::Focus(Panel::Files));
+
+        workspace.broken.set(true);
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert!(app.is_showing_diff());
+        assert_shown(&terminal, " src/graph/lane.rs · d2 ");
+        let reason = "could not read: disk gone";
+        assert_eq!(colors(&terminal, reason).0, Theme::default().deleted);
+        // It is the modal that says it, not the bottom line of the graph.
+        let graph = app.regions().graph;
+        assert!(find(&terminal, reason).unwrap().y < graph.bottom() - 2);
+        press(&mut app, KeyCode::Esc);
+        assert_hidden(&draw(&mut app), reason);
+    }
+
+    #[test]
+    fn diff_stays_open_when_the_repository_is_read_again() {
+        let mut app = app_of(with_diff());
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::Confirm);
+        let start = Instant::now();
+        app.tick(start);
+        commit_elsewhere(&mut app.repository);
+
+        app.tick(start + IDLE_CHECK);
+        let terminal = draw(&mut app);
+
+        assert!(app.is_showing_diff());
+        assert_shown(&terminal, "+// new note");
+        press(&mut app, KeyCode::Esc);
+        assert_shown(&draw(&mut app), "commit d3");
+    }
+
+    #[test]
+    fn key_bar_shows_the_keys_of_the_diff_while_it_is_open() {
+        let mut app = app_of(with_diff());
+        app.update(Action::Focus(Panel::Files));
+        let files = rows(&draw(&mut app)).pop().unwrap();
+        assert!(files.starts_with(" enter diff   j/k move"), "{files}");
+
+        app.update(Action::Confirm);
+        let bar = rows(&draw(&mut app)).pop().unwrap();
+
+        assert!(
+            bar.starts_with(" j/k scroll   g/G first/last   ctrl+d/u page   esc close"),
+            "{bar}"
+        );
+        assert!(!bar.contains("q quit"), "q closes the diff: {bar}");
     }
 
     #[test]

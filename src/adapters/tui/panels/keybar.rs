@@ -12,6 +12,8 @@ type Hint = (&'static str, &'static str);
 /// What the keys do right now, which decides the hints to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keys {
+    /// The diff of a file is open: the keys scroll it or close it.
+    Reading,
     /// A search is being typed: every printable key is text.
     Typing,
     /// The usual keys. `searching` is true while a search is kept to move
@@ -38,6 +40,12 @@ const TYPING: [Hint; 3] = [
     ("esc", "back to start"),
     ("backspace", "erase"),
 ];
+const READING: [Hint; 4] = [
+    ("j/k", "scroll"),
+    ("g/G", "first/last"),
+    ("ctrl+d/u", "page"),
+    ("esc", "close"),
+];
 const SEARCHING: [Hint; 2] = [("n/N", "next/previous match"), ("esc", "end search")];
 const QUIT: Hint = ("q", "quit");
 
@@ -45,8 +53,9 @@ const QUIT: Hint = ("q", "quit");
 fn of_panel(focus: Panel) -> &'static [Hint] {
     match focus {
         Panel::Branches | Panel::Versions => &[("enter", "go to commit")],
+        Panel::Files => &[("enter", "diff")],
         Panel::Explorer => &[("enter", "open/close"), ("h/l", "close/open")],
-        Panel::Graph | Panel::Status | Panel::Files => &[],
+        Panel::Graph | Panel::Status => &[],
     }
 }
 
@@ -54,6 +63,8 @@ fn of_panel(focus: Panel) -> &'static [Hint] {
 /// the line is what a narrow screen cuts. Quit stays in view at the right.
 pub fn render(frame: &mut Frame, area: Rect, keys: Keys, theme: &Theme) {
     let (hints, quit): (Vec<Hint>, Option<Hint>) = match keys {
+        // `q` closes the diff instead of quitting.
+        Keys::Reading => (READING.to_vec(), None),
         // `q` is a character of the query while typing.
         Keys::Typing => (TYPING.to_vec(), None),
         Keys::Browsing { focus, searching } => {

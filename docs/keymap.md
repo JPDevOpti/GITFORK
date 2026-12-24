@@ -10,7 +10,7 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `G`, `End` | Go to the last row; in the graph, load the whole history first |
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
-| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it |
+| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it. On a changed file: open its diff |
 | `Space` | Open or close the folder under the cursor of the Explorer; on an `N unchanged files` row, list those files |
 | `l`, `Right` | Open the folder under the cursor of the Explorer |
 | `h`, `Left` | Close the folder under the cursor of the Explorer |
@@ -26,12 +26,12 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `]` | Hide the right column, or show it again |
 | `/` | Search the commits |
 | `n` / `N` | Go to the next / previous commit that matches the search |
-| `Esc` | End the search |
+| `Esc` | Close the diff; otherwise end the search |
 | `Ctrl+R`, `F5` | Read the repository again |
 | `o` | Open the list of projects |
 | `Tab` | Focus the next panel |
 | `Shift+Tab` | Focus the previous panel |
-| `q`, `Ctrl+C` | Quit |
+| `q`, `Ctrl+C` | Close the diff or the list of projects when one is open; otherwise quit |
 
 ## Movement
 
@@ -54,7 +54,34 @@ Nothing is shown while the whole list fits.
 
 `Enter` on a branch or a version selects its commit in the graph, when that
 commit is among the loaded ones. On the first row of Versions it selects the
-checked-out commit. On a file it does nothing yet.
+checked-out commit. On a changed file, in Files changed or in the Explorer,
+it opens the [diff](#diff) of that file; on a file that did not change it does
+nothing.
+
+## Diff
+
+`Enter` or a click on a changed file, in Files changed or in the Explorer,
+opens a modal with the unified diff of that file: what the selected commit
+changed in it, compared with its first parent. On the `// WIP` row it is the
+working tree compared with the checked-out commit, and a file git does not
+know yet is shown as added in full.
+
+Added lines are green, removed lines red, and each hunk header (`@@ … @@`) is
+highlighted across the modal. The lines before the first hunk, which name the
+file, are dimmed. Lines wider than the modal are cut.
+
+| While the diff is open | Action |
+|------------------------|--------|
+| `j` / `k`, arrows | Scroll one line |
+| `Ctrl+D` / `Ctrl+U`, `PageDown` / `PageUp` | Scroll one page |
+| `g` / `G`, `Home` / `End` | Go to the first / last line |
+| Wheel | Scroll three lines |
+| `Esc`, `q`, `Ctrl+C`, click outside | Close the diff |
+
+Every other key and click waits until the diff is closed. When the diff does
+not fit, the bottom border shows the last line in view and the total, such as
+`34/101`. A file without differences says `no differences to show`, and a diff
+that cannot be read shows the reason in the modal.
 
 ## Working tree
 
@@ -173,6 +200,7 @@ the column comes back as wide as it was.
 | Click anywhere while a search is typed | Also stop typing, keeping the search |
 | Click a row of a list | Move the cursor of that panel to it |
 | Click a folder in the Explorer | Open or close it |
+| Click a changed file, in Files changed or in the Explorer | Open its diff |
 | Click an `N unchanged files` row | List those files |
 | Wheel over the graph | Move the selected row three at a time |
 | Wheel over a list | Scroll it three rows; the cursor follows only to stay in view |

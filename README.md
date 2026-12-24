@@ -18,7 +18,8 @@ branch, with the branches, versions, changed files and project tree around it.
 
 2. Press `j`/`k` to move through the commits, `q` to quit. `Tab` or a click
    moves the focus to another panel, where the same keys move through its
-   list. `/` searches the commits by message, author, hash, branch or tag.
+   list. `Enter` on a changed file opens its diff. `/` searches the commits by
+   message, author, hash, branch or tag.
    Drag a border with the mouse to resize panels (the sizes are remembered),
    press `[` or `]` to hide a side column and give its room to the graph,
    and click the project name or press `o` to open another project. All keys:
@@ -43,7 +44,8 @@ Requires Rust 1.89 or newer and `git` on `PATH`.
 | `[0]` Graph | Commit graph of every branch: lanes, labels, message, author, age, hash. A `// WIP` row comes first while there are uncommitted changes. Its bottom line holds the position, or the search |
 | Commands | Menu of git actions (not connected yet) |
 | `[5]` Explorer | Project tree at the selected commit, or the working tree on the `// WIP` row; folders holding a change start open, and any folder opens or closes by hand |
-| Key bar | Keys available right now: those of the focused panel or of the search first |
+| Diff | A modal with the unified diff of a changed file, opened with `Enter` or a click on it |
+| Key bar | Keys available right now: those of the focused panel, of the search or of the diff first |
 
 ## Where things live
 

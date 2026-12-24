@@ -6,6 +6,7 @@
 pub mod app;
 pub mod cursor;
 pub mod details;
+pub mod diff;
 pub mod keymap;
 pub mod layout;
 pub mod panels;

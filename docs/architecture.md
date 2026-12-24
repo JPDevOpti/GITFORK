@@ -37,13 +37,17 @@ at start and saved on quit as the text `layout::Sizes` produces.
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action`; while a search is typed, into text |
 | `adapters/tui/search.rs` | The search being typed and the commits that match it |
 | `adapters/tui/picker.rs` | The modal that lists the projects of the machine |
+| `adapters/tui/diff.rs` | The modal that shows the diff of one file |
 | `adapters/tui/layout.rs` | Where each region goes; resizing by key or by dragging a border; hiding a side column; the sizes as text |
 | `adapters/tui/panels/*.rs` | Pure `render` functions, one per screen region |
 | `adapters/tui/theme.rs` | Colors |
 
 A key press flows one way: `App::key` → `keymap::action_for` → `App::update` →
 `App::render`. `App::key` only picks the keymap: `typing_action_for` while a
-search is typed, so that no printable key acts.
+search is typed, so that no printable key acts. `App::update` gives the action
+to whatever is on top: the list of projects, then the diff, then the search
+being typed, then the panels. Nothing acts behind what is on top, and
+`App::mouse` follows the same order.
 The mouse goes through `App::mouse`, which finds what is under the pointer
 with `layout::Regions` and `panels::rows_area`, the same rectangles the panels
 draw in.
