@@ -18,8 +18,9 @@ branch, with the branches, versions, changed files and project tree around it.
 
 2. Press `j`/`k` to move through the commits, `q` to quit. `Tab` or a click
    moves the focus to another panel, where the same keys move through its
-   list. Drag a border with the mouse to resize panels, and click the project
-   name or press `o` to open another project. All keys:
+   list. `/` searches the commits by message, author, hash, branch or tag.
+   Drag a border with the mouse to resize panels, and click the project name
+   or press `o` to open another project. All keys:
    [docs/keymap.md](docs/keymap.md).
 3. Run the checks:
 
@@ -38,10 +39,10 @@ Requires Rust 1.89 or newer and `git` on `PATH`.
 | `[2]` Branches | Local and remote branches, current one marked |
 | `[3]` Versions | Project tags and the unreleased work on top |
 | `[4]` Files changed | Files touched by the selected commit, with added and deleted lines |
-| `[0]` Graph | Commit graph of every branch: lanes, labels, message, author, age, hash |
+| `[0]` Graph | Commit graph of every branch: lanes, labels, message, author, age, hash. Its bottom line holds the position, or the search |
 | Commands | Menu of git actions (not connected yet) |
 | `[5]` Explorer | Project tree at the selected commit; folders holding a change start open, and any folder opens or closes by hand |
-| Key bar | Keys available right now |
+| Key bar | Keys available right now: those of the focused panel or of the search first |
 
 ## Where things live
 

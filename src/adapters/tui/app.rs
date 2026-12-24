@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
-    self, Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
+    self, Event, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
@@ -16,8 +16,10 @@ use super::details::Details;
 use super::keymap::{self, Action};
 use super::layout::{self, Divider, Regions, Sizes};
 use super::panels::explorer::{Folds, TreeLine, TreeLineKind};
+use super::panels::keybar::Keys;
 use super::panels::{self, Panel, branches, explorer, graph, short, versions};
 use super::picker::Picker;
+use super::search::Search;
 use super::theme::Theme;
 use crate::app::ports::{Repository, RepositoryError, Workspace};
 use crate::app::{Snapshot, Versions};
@@ -105,6 +107,8 @@ pub struct App<W: Workspace> {
     dragging: Option<Divider>,
     /// The list of projects, while it is open. It takes every key and click.
     picker: Option<Picker>,
+    /// The search being typed, or the one kept to move between its matches.
+    search: Option<Search>,
     focus: Panel,
     running: bool,
     theme: Theme,
@@ -138,6 +142,7 @@ impl<W: Workspace> App<W> {
             regions: Sizes::default().regions(INITIAL_SCREEN),
             dragging: None,
             picker: None,
+            search: None,
             focus: Panel::Graph,
             running: true,
             theme: Theme::default(),
@@ -172,9 +177,32 @@ impl<W: Workspace> App<W> {
             .filter(|details| details.commit == self.selected)
     }
 
+    /// A key press: translated by the keymap, then applied by `update`.
+    pub fn key(&mut self, key: &KeyEvent) {
+        let action = if self.is_typing() {
+            keymap::typing_action_for(key)
+        } else {
+            keymap::action_for(key)
+        };
+        if let Some(action) = action {
+            self.update(action);
+        }
+    }
+
+    /// True while a search is being typed: every printable key is then part
+    /// of the query. The list of projects comes first when it is open.
+    pub fn is_typing(&self) -> bool {
+        self.picker.is_none() && self.search.as_ref().is_some_and(Search::is_typing)
+    }
+
     pub fn update(&mut self, action: Action) {
         if self.picker.is_some() {
             self.update_picker(action);
+            return;
+        }
+        if self.is_typing() {
+            self.update_search(action);
+            self.load_older_commits();
             return;
         }
 
@@ -193,13 +221,78 @@ impl<W: Workspace> App<W> {
             Action::OpenProjects => self.open_picker(),
             Action::Confirm => self.activate(),
             Action::Reload => self.reload(),
+            Action::Search => self.start_search(),
+            Action::SearchNext => self.go_to_match(Search::next),
+            Action::SearchPrevious => self.go_to_match(Search::previous),
+            // Nothing is being typed.
+            Action::Type(_) | Action::Erase => {}
             Action::OpenFolder => self.set_folder(Some(true)),
             Action::CloseFolder => self.set_folder(Some(false)),
             Action::ToggleFolder => self.set_folder(None),
-            // Nothing is open to dismiss.
-            Action::Cancel => {}
+            // With nothing open to dismiss, `Esc` drops the search that was
+            // kept; the selection stays.
+            Action::Cancel => self.search = None,
         }
         self.load_older_commits();
+    }
+
+    /// Starts typing a search from the selected commit. The matches are in
+    /// the graph, so the focus goes there.
+    fn start_search(&mut self) {
+        let origin = self.snapshot.commits.get(self.selected);
+        self.search = Some(Search::start(origin.map(|commit| commit.hash.clone())));
+        self.focus = Panel::Graph;
+    }
+
+    /// While a search is typed it takes every action: the selection follows
+    /// the first match, `Enter` keeps it and `Esc` goes back to the start.
+    fn update_search(&mut self, action: Action) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        match action {
+            Action::Type(character) => search.push(character, &self.snapshot),
+            Action::Erase => search.erase(&self.snapshot),
+            Action::Confirm => return self.finish_typing(),
+            Action::Cancel => {
+                self.select_search_origin();
+                self.search = None;
+                return;
+            }
+            Action::Quit => return self.running = false,
+            _ => return,
+        }
+        match search.first() {
+            Some(position) => self.selected = position,
+            None => self.select_search_origin(),
+        }
+    }
+
+    /// Selects the commit the search started on, when it is still loaded.
+    fn select_search_origin(&mut self) {
+        let origin = self.search.as_ref().and_then(Search::origin);
+        if let Some(position) = origin.and_then(|hash| self.snapshot.index_of(hash)) {
+            self.selected = position;
+        }
+    }
+
+    /// Ends the typing where the selection is. The query stays to move
+    /// between its matches, unless nothing was typed.
+    fn finish_typing(&mut self) {
+        match &mut self.search {
+            Some(search) if search.query().is_empty() => self.search = None,
+            Some(search) => search.stop_typing(),
+            None => {}
+        }
+    }
+
+    /// Goes to the match `pick` finds from the selected commit, if a search
+    /// was kept.
+    fn go_to_match(&mut self, pick: fn(&Search, usize) -> Option<usize>) {
+        let found = self.search.as_ref().and_then(|s| pick(s, self.selected));
+        if let Some(position) = found {
+            self.selected = position;
+        }
     }
 
     /// Moves within the focused panel: the selected commit in the graph, the
@@ -337,6 +430,8 @@ impl<W: Workspace> App<W> {
     fn open_file(&mut self, _path: &Path) {}
 
     fn open_picker(&mut self) {
+        // The list takes every key from here on, the query included.
+        self.finish_typing();
         self.dragging = None;
         self.picker = Some(Picker::new(
             self.workspace.projects(),
@@ -364,6 +459,11 @@ impl<W: Workspace> App<W> {
             | Action::FocusPrevious
             | Action::Resize(_)
             | Action::Reload
+            | Action::Search
+            | Action::SearchNext
+            | Action::SearchPrevious
+            | Action::Type(_)
+            | Action::Erase
             | Action::OpenFolder
             | Action::CloseFolder
             | Action::ToggleFolder => {}
@@ -389,6 +489,7 @@ impl<W: Workspace> App<W> {
                 self.snapshot = snapshot;
                 self.limit = COMMIT_LIMIT;
                 self.notice = None;
+                self.search = None;
                 self.scroll = 0;
                 self.details = None;
                 self.tree.clear();
@@ -448,6 +549,9 @@ impl<W: Workspace> App<W> {
                 self.open_picker();
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                // Picking something with the mouse ends the typing; the
+                // query stays for `n` and `N`.
+                self.finish_typing();
                 // A border belongs to the panels on both sides: pressing on
                 // it starts a drag and is never a click on either of them.
                 self.dragging = layout::divider_at(&self.regions, at);
@@ -625,6 +729,9 @@ impl<W: Workspace> App<W> {
         self.selected = kept.unwrap_or_else(|| checked_out(&snapshot));
         self.versions = snapshot.versions();
         self.snapshot = snapshot;
+        if let Some(search) = &mut self.search {
+            search.find(&self.snapshot);
+        }
         // A commit never changes, so the details of one that is still
         // selected only need its new position.
         match (&mut self.details, kept) {
@@ -697,11 +804,7 @@ impl<W: Workspace> App<W> {
             // repository.
             if event::poll(IDLE_CHECK)? {
                 match event::read()? {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
-                        if let Some(action) = keymap::action_for(&key) {
-                            self.update(action);
-                        }
-                    }
+                    Event::Key(key) if key.kind == KeyEventKind::Press => self.key(&key),
                     Event::Mouse(mouse) => self.mouse(mouse),
                     _ => {}
                 }
@@ -748,12 +851,21 @@ impl<W: Workspace> App<W> {
             || root.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
+        let search_status = self
+            .search
+            .as_ref()
+            .map_or_else(String::new, |search| search.status(self.selected));
         let view = graph::View {
             selected: self.selected,
             scroll: self.scroll,
             now: self.now,
             truncated: self.is_truncated(),
             notice: self.notice.as_deref(),
+            search: self.search.as_ref().map(|search| graph::SearchLine {
+                query: search.query(),
+                typing: search.is_typing(),
+                status: &search_status,
+            }),
         };
 
         panels::topbar::render(frame, regions.top_bar, root, snapshot.last_push(), &theme);
@@ -812,7 +924,15 @@ impl<W: Workspace> App<W> {
             cursors.explorer,
             &theme,
         );
-        panels::keybar::render(frame, regions.key_bar, &theme);
+        let keys = if self.is_typing() {
+            Keys::Typing
+        } else {
+            Keys::Browsing {
+                focus: self.focus,
+                searching: self.search.is_some(),
+            }
+        };
+        panels::keybar::render(frame, regions.key_bar, keys, &theme);
 
         if let Some(picker) = &mut self.picker {
             picker.render(frame, screen, self.repository.root(), &theme);
@@ -839,6 +959,7 @@ mod tests {
     use crate::domain::{Branch, ChangeKind, Commit, FileChange, Tag};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
     use ratatui::layout::Position;
     use std::cell::Cell;
     use std::path::PathBuf;
@@ -1165,7 +1286,7 @@ mod tests {
             kind,
             column,
             row,
-            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+            modifiers: KeyModifiers::NONE,
         }
     }
 
@@ -2102,6 +2223,331 @@ mod tests {
         app.update(Action::Confirm);
 
         assert_eq!(app.limit, COMMIT_LIMIT);
+    }
+
+    fn press<W: Workspace>(app: &mut App<W>, code: KeyCode) {
+        app.key(&KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Presses the key of every character of `text`, one after another.
+    fn type_text<W: Workspace>(app: &mut App<W>, text: &str) {
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
+    }
+
+    #[test]
+    fn slash_starts_a_search_typed_into_the_bottom_line_of_the_graph() {
+        let mut app = app();
+        let position = find(&draw(&mut app), "1 of 5").unwrap();
+
+        type_text(&mut app, "/m1");
+        let terminal = draw(&mut app);
+
+        let query = find(&terminal, "/m1").unwrap();
+        assert_eq!(query.y, position.y);
+        assert_eq!(find(&terminal, "match 1 of 1").unwrap().y, position.y);
+        assert!(is_highlighted(&terminal, "commit m1"));
+        assert_eq!(app.selected(), 3);
+    }
+
+    #[test]
+    fn while_a_search_is_typed_every_printable_key_goes_to_the_query() {
+        let mut app = app();
+
+        type_text(&mut app, "/qjoG05 nN/<+");
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, "/qjoG05 nN/<+");
+        assert_shown(&terminal, "no match");
+        assert!(app.is_running());
+        assert!(!app.is_choosing_project());
+        assert_eq!(app.focus(), Panel::Graph);
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn actions_other_than_typing_wait_until_the_search_is_typed() {
+        let mut app = app();
+        app.update(Action::Search);
+
+        for action in [
+            Action::SelectNext,
+            Action::SelectLast,
+            Action::Focus(Panel::Files),
+            Action::OpenProjects,
+            Action::SearchNext,
+            Action::Resize(layout::Resize::Wider),
+        ] {
+            app.update(action);
+        }
+
+        assert_eq!(app.selected(), 0);
+        assert_eq!(app.focus(), Panel::Graph);
+        assert!(!app.is_choosing_project());
+        assert_shown(&draw(&mut app), " /");
+    }
+
+    #[test]
+    fn selection_jumps_to_the_first_match_as_the_query_is_typed() {
+        let mut app = app();
+        app.update(Action::SelectLast);
+
+        // `jp` wrote three commits; the first one from the top is `d2`.
+        type_text(&mut app, "/JP");
+        let terminal = draw(&mut app);
+        assert_eq!(app.selected(), 0);
+        assert_shown(&terminal, "match 1 of 3");
+
+        // Each key searches again: only `m2` carries `origin/main`.
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        type_text(&mut app, "origin/m");
+        assert_eq!(app.selected(), 2);
+        assert_shown(&draw(&mut app), "match 1 of 1");
+    }
+
+    #[test]
+    fn search_without_a_match_says_so_and_stays_where_it_started() {
+        let mut app = app();
+        app.update(Action::SelectNext);
+
+        type_text(&mut app, "/m0");
+        assert_eq!(app.selected(), 4);
+        type_text(&mut app, "x");
+        let terminal = draw(&mut app);
+
+        assert_shown(&terminal, "/m0x");
+        assert_shown(&terminal, "no match");
+        assert_eq!(app.selected(), 1);
+
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.selected(), 4);
+    }
+
+    #[test]
+    fn enter_keeps_the_match_and_n_and_capital_n_wrap_around_the_others() {
+        let mut app = app();
+        type_text(&mut app, "/jp");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected(), 0);
+
+        let mut visited = Vec::new();
+        for _ in 0..3 {
+            type_text(&mut app, "n");
+            visited.push(app.selected());
+        }
+        assert_eq!(visited, [2, 4, 0], "after the last match comes the first");
+
+        type_text(&mut app, "N");
+        let terminal = draw(&mut app);
+        assert_eq!(app.selected(), 4, "before the first match comes the last");
+        assert_shown(&terminal, "/jp");
+        assert_shown(&terminal, "match 3 of 3");
+
+        type_text(&mut app, "N");
+        assert_eq!(app.selected(), 2);
+        // Typing is over: the keys act again.
+        type_text(&mut app, "k");
+        assert_eq!(app.selected(), 1);
+        assert_shown(&draw(&mut app), "3 matches");
+        type_text(&mut app, "n");
+        assert_eq!(app.selected(), 2);
+    }
+
+    #[test]
+    fn escape_returns_to_where_the_search_started() {
+        let mut app = app();
+        app.update(Action::SelectNext);
+
+        type_text(&mut app, "/m0");
+        assert_eq!(app.selected(), 4);
+        press(&mut app, KeyCode::Esc);
+        let terminal = draw(&mut app);
+
+        assert_eq!(app.selected(), 1);
+        assert_shown(&terminal, "2 of 5");
+        assert_hidden(&terminal, "/m0");
+        // Nothing is left to move between.
+        type_text(&mut app, "n");
+        assert_eq!(app.selected(), 1);
+        type_text(&mut app, "q");
+        assert!(!app.is_running());
+    }
+
+    #[test]
+    fn escape_after_enter_drops_the_search_and_keeps_the_selection() {
+        let mut app = app();
+        type_text(&mut app, "/m0");
+        press(&mut app, KeyCode::Enter);
+
+        press(&mut app, KeyCode::Esc);
+        let terminal = draw(&mut app);
+
+        assert_eq!(app.selected(), 4);
+        assert_shown(&terminal, "5 of 5");
+        assert_hidden(&terminal, "match");
+        type_text(&mut app, "N");
+        assert_eq!(app.selected(), 4);
+    }
+
+    #[test]
+    fn enter_on_an_empty_query_ends_the_search() {
+        let mut app = app();
+        type_text(&mut app, "/");
+        assert_shown(&draw(&mut app), " /");
+
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "j");
+
+        assert_eq!(app.selected(), 1);
+        assert_shown(&draw(&mut app), "2 of 5");
+    }
+
+    #[test]
+    fn search_starts_from_any_panel_and_moves_the_focus_to_the_graph() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Explorer));
+
+        type_text(&mut app, "/v0.1");
+        press(&mut app, KeyCode::Enter);
+
+        assert_eq!(app.focus(), Panel::Graph);
+        assert_eq!(app.selected(), 3);
+    }
+
+    #[test]
+    fn search_cannot_start_behind_the_list_of_projects() {
+        let mut app = app();
+        app.update(Action::OpenProjects);
+
+        type_text(&mut app, "/m0");
+        press(&mut app, KeyCode::Esc);
+        let terminal = draw(&mut app);
+
+        assert!(!app.is_choosing_project());
+        assert_eq!(app.selected(), 0);
+        assert_hidden(&terminal, "/m0");
+        type_text(&mut app, "j");
+        assert_eq!(app.selected(), 1);
+    }
+
+    #[test]
+    fn opening_the_list_of_projects_ends_the_typing() {
+        let mut app = app();
+        let path = find(&draw(&mut app), "/work/gitfork").unwrap();
+        type_text(&mut app, "/m1");
+
+        left_click(&mut app, path.x, path.y);
+        assert!(app.is_choosing_project());
+        // The list takes the keys now: `j` moves it and `q` closes it.
+        type_text(&mut app, "jq");
+        let terminal = draw(&mut app);
+
+        assert!(!app.is_choosing_project());
+        assert!(app.is_running());
+        assert_shown(&terminal, "/m1");
+        assert_hidden(&terminal, "/m1j");
+        assert_eq!(app.selected(), 3);
+    }
+
+    #[test]
+    fn clicking_a_commit_ends_the_typing_and_keeps_the_search() {
+        let mut app = app();
+        type_text(&mut app, "/jp");
+        let row = find(&draw(&mut app), "commit d1").unwrap();
+
+        left_click(&mut app, row.x, row.y);
+        assert_eq!(app.selected(), 1);
+        type_text(&mut app, "n");
+
+        assert_eq!(app.selected(), 2);
+    }
+
+    #[test]
+    fn search_follows_a_reload() {
+        let mut app = app();
+        type_text(&mut app, "/mar");
+        press(&mut app, KeyCode::Enter);
+        assert_shown(&draw(&mut app), "match 1 of 1");
+
+        // `mar` commits again from another terminal.
+        commit_elsewhere(&mut app.repository);
+        app.update(Action::Reload);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "commit m1"));
+        assert_shown(&terminal, "match 2 of 2");
+
+        type_text(&mut app, "N");
+        assert!(is_highlighted(&draw(&mut app), "commit d3"));
+    }
+
+    #[test]
+    fn escape_returns_to_the_starting_commit_even_after_a_reload() {
+        let mut app = app();
+        app.update(Action::SelectNext);
+        type_text(&mut app, "/m0");
+        commit_elsewhere(&mut app.repository);
+        app.tick(Instant::now());
+        assert_shown(&draw(&mut app), "commit d3");
+
+        press(&mut app, KeyCode::Esc);
+
+        assert!(is_highlighted(&draw(&mut app), "commit d1"));
+    }
+
+    #[test]
+    fn key_bar_shows_the_keys_of_the_focused_panel_first() {
+        let mut app = app();
+        let graph = rows(&draw(&mut app)).pop().unwrap();
+        assert!(graph.starts_with(" j/k move"), "{graph}");
+        assert!(graph.contains("/ search"), "{graph}");
+
+        app.update(Action::Focus(Panel::Explorer));
+        let explorer = rows(&draw(&mut app)).pop().unwrap();
+        assert!(
+            explorer.starts_with(" enter open/close   h/l close/open   j/k move"),
+            "{explorer}"
+        );
+
+        app.update(Action::Focus(Panel::Branches));
+        let branches = rows(&draw(&mut app)).pop().unwrap();
+        assert!(
+            branches.starts_with(" enter go to commit   j/k move"),
+            "{branches}"
+        );
+    }
+
+    #[test]
+    fn key_bar_follows_the_search() {
+        let mut app = app();
+
+        type_text(&mut app, "/jp");
+        let typing = rows(&draw(&mut app)).pop().unwrap();
+        assert!(
+            typing.starts_with(" enter keep match   esc back to start   backspace erase"),
+            "{typing}"
+        );
+        assert!(!typing.contains("j/k"), "{typing}");
+        assert!(!typing.contains("q quit"), "q is text now: {typing}");
+
+        press(&mut app, KeyCode::Enter);
+        let kept = rows(&draw(&mut app)).pop().unwrap();
+        assert!(
+            kept.starts_with(" n/N next/previous match   esc end search   j/k move"),
+            "{kept}"
+        );
+    }
+
+    #[test]
+    fn key_bar_keeps_quit_in_view_on_a_narrow_screen() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Explorer));
+
+        let bar = rows(&draw_sized(&mut app, 90, 30)).pop().unwrap();
+
+        assert!(bar.trim_end().ends_with("q quit"), "{bar}");
+        assert!(bar.starts_with(" enter open/close"), "{bar}");
     }
 
     #[test]

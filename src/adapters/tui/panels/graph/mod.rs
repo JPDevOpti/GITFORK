@@ -29,6 +29,18 @@ pub struct View<'a> {
     pub truncated: bool,
     /// Why the repository could not be read again, shown on the bottom line.
     pub notice: Option<&'a str>,
+    /// The search, which takes the bottom line while there is one.
+    pub search: Option<SearchLine<'a>>,
+}
+
+/// A search as the bottom line shows it.
+#[derive(Debug, Clone, Copy)]
+pub struct SearchLine<'a> {
+    pub query: &'a str,
+    /// True while the query is being typed: it then ends in a cursor.
+    pub typing: bool,
+    /// How many commits match and which of them is selected.
+    pub status: &'a str,
 }
 
 /// How many commits fit in a graph panel of this size.
@@ -95,20 +107,30 @@ pub fn render(
         },
     );
 
-    let position = format!("{} of {}", view.selected + 1, snapshot.commits.len());
-    let note = match view.notice {
-        Some(notice) => Span::styled(format!("{notice} "), Style::new().fg(theme.deleted)),
-        None if view.truncated => Span::styled(
+    let left = match view.search {
+        Some(search) => vec![
+            Span::styled(" /", Style::new().fg(theme.accent)),
+            Span::raw(search.query.to_owned()),
+            Span::styled(
+                if search.typing { "▏" } else { "" },
+                Style::new().fg(theme.accent),
+            ),
+        ],
+        None => vec![Span::styled(
+            format!(" {} of {}", view.selected + 1, snapshot.commits.len()),
+            dim,
+        )],
+    };
+    let right = match (view.notice, view.search) {
+        (Some(notice), _) => Span::styled(format!("{notice} "), Style::new().fg(theme.deleted)),
+        (None, Some(search)) => Span::styled(format!("{} ", search.status), dim),
+        (None, None) if view.truncated => Span::styled(
             format!("newest {} commits loaded ", snapshot.commits.len()),
             dim,
         ),
-        None => Span::raw(""),
+        (None, None) => Span::raw(""),
     };
-    let footer = spread(
-        vec![Span::styled(format!(" {position}"), dim)],
-        vec![note],
-        width,
-    );
+    let footer = spread(left, vec![right], width);
     frame.render_widget(footer, line_at(inner.height - 1));
 }
 

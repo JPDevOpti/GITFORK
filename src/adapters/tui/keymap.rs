@@ -29,6 +29,14 @@ pub enum Action {
     Cancel,
     /// Read the repository again.
     Reload,
+    /// Start typing a search, or go to the next or previous commit that
+    /// matches the one typed last.
+    Search,
+    SearchNext,
+    SearchPrevious,
+    /// Add a character to what is being typed, or erase the last one.
+    Type(char),
+    Erase,
     /// Open, close or flip the folder under the cursor of the Explorer.
     OpenFolder,
     CloseFolder,
@@ -45,6 +53,9 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('r') if control => Some(Action::Reload),
         KeyCode::F(5) => Some(Action::Reload),
         KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('/') => Some(Action::Search),
+        KeyCode::Char('n') => Some(Action::SearchNext),
+        KeyCode::Char('N') => Some(Action::SearchPrevious),
         KeyCode::Char('o') => Some(Action::OpenProjects),
         KeyCode::Enter => Some(Action::Confirm),
         KeyCode::Esc => Some(Action::Cancel),
@@ -68,6 +79,23 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
             .to_digit(10)
             .and_then(|number| Panel::from_number(number as u8))
             .map(Action::Focus),
+        _ => None,
+    }
+}
+
+/// What a key press means while a search is being typed. Every printable key
+/// belongs to the query, so none of the keys of `action_for` act.
+pub fn typing_action_for(key: &KeyEvent) -> Option<Action> {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char('c') if control => Some(Action::Quit),
+        // Shift only picks the character; any other modifier makes a chord.
+        KeyCode::Char(character) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+            Some(Action::Type(character))
+        }
+        KeyCode::Backspace => Some(Action::Erase),
+        KeyCode::Enter => Some(Action::Confirm),
+        KeyCode::Esc => Some(Action::Cancel),
         _ => None,
     }
 }
@@ -177,6 +205,59 @@ mod tests {
         assert_eq!(control('r'), Some(Action::Reload));
         assert_eq!(press(KeyCode::F(5)), Some(Action::Reload));
         assert_eq!(press(KeyCode::Char('r')), None);
+    }
+
+    #[test]
+    fn slash_starts_a_search_and_n_moves_between_its_matches() {
+        assert_eq!(press(KeyCode::Char('/')), Some(Action::Search));
+        assert_eq!(press(KeyCode::Char('n')), Some(Action::SearchNext));
+        assert_eq!(
+            action_for(&KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT)),
+            Some(Action::SearchPrevious)
+        );
+    }
+
+    #[test]
+    fn while_typing_every_printable_key_is_text() {
+        let typed = |code| typing_action_for(&KeyEvent::new(code, KeyModifiers::NONE));
+
+        for character in ['q', 'j', 'o', 'n', '/', '0', ' ', '>', '+'] {
+            assert_eq!(
+                typed(KeyCode::Char(character)),
+                Some(Action::Type(character)),
+                "{character}"
+            );
+        }
+        assert_eq!(
+            typing_action_for(&KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT)),
+            Some(Action::Type('G'))
+        );
+    }
+
+    #[test]
+    fn while_typing_only_the_editing_keys_and_ctrl_c_act() {
+        let typed = |code| typing_action_for(&KeyEvent::new(code, KeyModifiers::NONE));
+        let with_control = |character| {
+            typing_action_for(&KeyEvent::new(
+                KeyCode::Char(character),
+                KeyModifiers::CONTROL,
+            ))
+        };
+
+        assert_eq!(typed(KeyCode::Backspace), Some(Action::Erase));
+        assert_eq!(typed(KeyCode::Enter), Some(Action::Confirm));
+        assert_eq!(typed(KeyCode::Esc), Some(Action::Cancel));
+        assert_eq!(with_control('c'), Some(Action::Quit));
+        for code in [
+            KeyCode::Down,
+            KeyCode::Tab,
+            KeyCode::F(5),
+            KeyCode::PageDown,
+        ] {
+            assert_eq!(typed(code), None, "{code:?}");
+        }
+        assert_eq!(with_control('r'), None);
+        assert_eq!(with_control('d'), None);
     }
 
     #[test]

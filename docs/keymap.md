@@ -22,6 +22,9 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `5` | Focus Explorer |
 | `>` / `<` | Make the focused panel wider / narrower |
 | `+` / `-` | Make the focused panel taller / shorter |
+| `/` | Search the commits |
+| `n` / `N` | Go to the next / previous commit that matches the search |
+| `Esc` | End the search |
 | `Ctrl+R`, `F5` | Read the repository again |
 | `o` | Open the list of projects |
 | `Tab` | Focus the next panel |
@@ -46,6 +49,31 @@ Branches the cursor steps over the `LOCAL` and `REMOTE` headings.
 `Enter` on a branch or a version selects its commit in the graph, when that
 commit is among the loaded ones. On the first row of Versions it selects the
 checked-out commit. On a file it does nothing yet.
+
+## Search
+
+`/` starts a search, typed into the bottom line of the graph. Ignoring case,
+a commit matches when the text is part of its summary, of its author's name
+or of the name of a branch or tag on it, or when its hash starts with the
+text. Only the loaded commits are searched (see [History](#history)).
+
+| While typing | Action |
+|--------------|--------|
+| Any printable key | Add it to the search; `q`, `j`, `o` and the rest are text here |
+| `Backspace` | Erase the last character |
+| `Enter` | Keep the selected match and stop typing |
+| `Esc` | Go back to the commit the search started on |
+| `Ctrl+C` | Quit |
+
+As each key is typed the selection jumps to the first match from the top of
+the graph, and the bottom line shows `match 1 of 17`, or `no match` with the
+selection back where the search started.
+
+After `Enter` the search stays on the bottom line: `n` goes to the next match
+and `N` to the previous one, both wrapping around, and the line shows which
+match is selected, or how many there are once the selection is moved off
+them. `Esc` ends the search and leaves the selection where it is. A click
+also stops the typing and keeps the search.
 
 ## History
 
@@ -87,6 +115,7 @@ closes, and stays that way when another commit is selected.
 | Drag a border between two panels | Resize the panels on both sides |
 | Click inside a panel | Focus it |
 | Click a commit in the graph | Select it |
+| Click anywhere while a search is typed | Also stop typing, keeping the search |
 | Click a row of a list | Move the cursor of that panel to it |
 | Click a folder in the Explorer | Open or close it |
 | Wheel over the graph | Move the selected commit three at a time |
