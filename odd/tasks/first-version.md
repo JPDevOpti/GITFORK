@@ -1,0 +1,33 @@
+# first-version
+
+Objective: first read-only version of gitfork showing real repository data in every panel of the approved mockup.
+Branch: `feat/first-version` (from `feat/read-repository`). Delivery strategy: ask-on-risk. Test runner: `cargo test`; also `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+
+## Specs
+
+- S1 Graph: "una aplicacion TUI para teerminal tipo lazygit que nos va a permitir ver de un proyecto un mapa ... ttipo git  kraken". Commits of every branch drawn as colored lanes with merges and branch-offs, plus branch/tag labels, message, author, age and hash. A commit can be selected with the keyboard.
+- S2 Status panel: "este debe decir que rama estamso y  ultimo commit".
+- S3 Branches panel: "este debe decir las ramas tanto locales como remotas y cyal estamos".
+- S4 Versions panel: "esta las versiones del sistem en el que se esta trabajando". Assumption (mine, unconfirmed by the user): versions are the project tags, with the unreleased work on top.
+- S5 Files changed panel: "un listado de los archivos modificados en este commit" (the commit selected in the graph).
+- S6 Explorer panel: "mostrar es explorador de archivos del proyecto con sus carpetas y archivos cambiados tipo tree".
+- S7 Commands panel: "debe ser un menu con lso diferentes comandos  para usar sin tener que escribir el codigo". Out of scope for this version: executing commands that change the repository; the menu is shown but not wired.
+- S8 Top bar: "en esa sección debe decir el ultimo commit subido y por quien en que rama nada mas".
+- S9 Delivery: "cuando tengas la primera versión correlo para yo verlo".
+
+## Tasks
+
+- [x] T1 (S1) inline: lane layout algorithm in `src/graph` (children-first ordering + lanes). RED: 10 failing, GREEN: 45 passing.
+- [ ] T2 (S1-S4, S8) inline: `app` snapshot: load commits/branches/tags, labels per commit, versions, last push, ages.
+- [ ] T3 (S1) inline: graph panel with box-drawing lanes, selection and scrolling.
+- [ ] T4 (S2-S4, S8) inline: status, branches, versions panels and top bar.
+- [ ] T5 (S5, S6) inline: commit files and project tree (port + git adapter + panels).
+- [ ] T6 (S7, S9) inline: commands menu (display only), key bar, run in a Kitty window.
+
+Route evidence: all inline; no Writer trigger (units share the port, the snapshot and `App`, so they are not independent).
+
+## Log
+
+- L1 (2026-12-24) User request, verbatim: "sigue con el siguiente paso para dejar listo el sistema  cuando tengas la primera versión correlo para yo verlo"
+- L2 Engram mirror `odd/first-version/tasks`: pending. `mem_save` is refused in auto mode because a hook rewrites its input.
+- L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push.
