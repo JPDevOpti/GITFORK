@@ -1,0 +1,47 @@
+# daily-use
+
+Objective: make gitfork usable every day (the eight gaps the user pasted) and release it as 1.0.0.
+Branch: `feat/daily-use` (from `feat/first-version`). Delivery strategy: ask-on-risk. Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+
+## Specs
+
+Quoted text is the user's, verbatim. "Decision" lines are the parent's and bind every task.
+
+- S1 Refresh: "Refrescar: lee el repo una sola vez al abrir. Si haces un commit desde otra terminal, no se entera hasta que la reabras."
+  - Decision: `Ctrl+R` and `F5` reload at once. While idle the app checks every 2 seconds and reloads when HEAD, the branches or the tags differ from what is shown (and, after T3, when the working tree changes differ).
+  - Decision: a reload keeps the selected commit by hash; if it is gone, the checked-out commit is selected.
+- S2 Working tree: "Cambios sin commitear: no muestra archivos modificados ni sin seguimiento del working tree."
+  - Decision: when the working tree differs from HEAD the graph gets one extra first row, `// WIP · 3 modified · 1 untracked`, drawn as a hollow node on the lane of the checked-out commit. Selecting it shows the uncommitted files in Files changed and Explorer. The Status panel gains a `changes` line with the same counts, or `clean`.
+  - Decision: untracked files are a kind of their own, shown with `?`; ignored files never appear.
+- S3 Scrolling: "Scroll en los paneles laterales: si no cabe todo, solo dice "+N more". El foco en esos paneles hoy solo sirve para redimensionarlos."
+  - Decision: movement keys (`j` `k` arrows `g` `G` `Ctrl+D` `Ctrl+U` PageUp PageDown) act on the focused panel. Graph keeps moving the selected commit. Branches, Versions, Files changed and Explorer each have a cursor row and scroll to keep it in view; "+N more" goes away there. Status has nothing to move.
+  - Decision: the mouse wheel scrolls the panel under the pointer. A click inside a panel focuses it; a click on a graph row selects that commit; a click on a list row moves that panel's cursor there.
+  - Decision: `Enter` on a branch or a version selects its commit in the graph, when that commit is loaded.
+- S4 Explorer: "Explorer interactivo: no puedes abrir o cerrar carpetas a mano."
+  - Decision: `Enter`, `Space` or a click on a folder toggles it; `l`/Right opens and `h`/Left closes. A folder opened by hand lists every file in it, even when the tree is folding unchanged files. Choices made by hand last until gitfork closes and survive moving to another commit.
+- S5 Diff: "Ver el diff de un archivo."
+  - Decision: `Enter` or a click on a changed file, in Files changed or Explorer, opens a modal with its unified diff: added lines green, removed lines red, hunk headers highlighted. It scrolls with the movement keys and closes with `Esc` or `q`. For the WIP row the diff is working tree against HEAD.
+- S6 Search: "Buscar commits o ramas."
+  - Decision: `/` starts a search typed into the graph's bottom line. It matches, ignoring case, the commit summary, the author name, the hash prefix and the names of the branches and tags on the commit. The selection jumps to the first match as the user types; `Enter` keeps it, `Esc` returns to where the search started. `n` and `N` go to the next and previous match and wrap around. The bottom line shows `match 3 of 17` or `no match`.
+- S7 History: "Historial completo: carga solo los 5000 commits más nuevos."
+  - Decision: reaching the last loaded commit while older ones exist doubles how many are loaded and keeps the selection. `G` loads the whole history.
+- S8 Sizes: "Recordar tamaños de los paneles entre sesiones."
+  - Decision: sizes are saved on quit to `$XDG_CONFIG_HOME/gitfork/layout`, falling back to `~/.config/gitfork/layout`, as `key=value` lines, and read at start. A missing or unreadable file means the defaults; unknown keys are ignored. No new dependency.
+- S9 Release: "crea la versión 1.0.0". Version `1.0.0` in `Cargo.toml`, `gitfork --version` and `--help`, a `CHANGELOG.md`, and the annotated tag `v1.0.0`.
+
+Out of scope: running the Commands menu actions, the Kitty pixel renderer.
+
+## Tasks
+
+- [ ] T1 (S2, S5) delegated, worktree: `Repository` port and git adapter only. `ChangeKind::Untracked`; `working_changes()`; `diff(commit, path)` where `commit` is `None` for the working tree.
+- [ ] T2 (S1, S3, S4, S6, S7, S8) delegated, worktree: interface only, on the existing port. Focus-aware movement and scrolling, mouse focus and row clicks, explorer toggling, search, reload by key and by timer, history growth, sizes text format and its file in `main.rs`. `Enter` on a file does nothing yet.
+- [ ] T3 (S1, S2, S5) delegated after T1 and T2 are merged: WIP row, Status `changes` line, uncommitted files in Files changed and Explorer, working tree in the idle check, the diff modal.
+- [ ] T4 (S9) inline: version, `--version`, `--help`, changelog, tag.
+
+Route evidence: Writer trigger (b), long-session context backstop, for T1-T3. T1 and T2 have disjoint edit surfaces and run together in isolated worktrees; T3 needs both merged.
+
+## Log
+
+- L1 (2026-12-24) User request, verbatim: "implementa todo esto", pasting the eight items quoted in S1-S8 under the heading "Lo que falta para usarla a diario". Sent right after "crea la versión 1.0.0", which is S9.
+- L2 Engram mirror `odd/daily-use/tasks`: pending. `mem_save` is refused in auto mode because a hook rewrites its input.
+- L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push. The repository still has no remote.
