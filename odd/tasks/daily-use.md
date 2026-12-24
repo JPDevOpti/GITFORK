@@ -27,15 +27,18 @@ Quoted text is the user's, verbatim. "Decision" lines are the parent's and bind 
   - Decision: reaching the last loaded commit while older ones exist doubles how many are loaded and keeps the selection. `G` loads the whole history.
 - S8 Sizes: "Recordar tamaños de los paneles entre sesiones."
   - Decision: sizes are saved on quit to `$XDG_CONFIG_HOME/gitfork/layout`, falling back to `~/.config/gitfork/layout`, as `key=value` lines, and read at start. A missing or unreadable file means the defaults; unknown keys are ignored. No new dependency.
+- S10 Hide columns: "agrgea boton y comando para ocultar los paneles de la derehc o de la izquierda".
+  - Decision: `[` hides or shows the left column and `]` the right one. The Graph panel's top border carries a button at each end, next to the column it controls: `«` hides the left column and turns into `»` to bring it back; the right end mirrors it. A click on a button does the same as its key.
+  - Decision: a hidden column gives its room to the graph, its panels are not drawn and its border cannot be dragged. If the focused panel gets hidden, focus moves to Graph. Hidden columns are remembered between sessions with the sizes (S8).
 - S9 Release: "crea la versión 1.0.0". Version `1.0.0` in `Cargo.toml`, `gitfork --version` and `--help`, a `CHANGELOG.md`, and the annotated tag `v1.0.0`.
 
 Out of scope: running the Commands menu actions, the Kitty pixel renderer.
 
 ## Tasks
 
-- [ ] T1 (S2, S5) delegated, worktree: `Repository` port and git adapter only. `ChangeKind::Untracked`; `working_changes()`; `diff(commit, path)` where `commit` is `None` for the working tree.
+- [x] T1 (S2, S5) delegated, worktree, commit `d068248`: `Repository` port and git adapter only. `ChangeKind::Untracked`; `working_changes()`; `diff(commit, path)` where `commit` is `None` for the working tree.
 - [ ] T2 (S1, S3, S4, S6, S7, S8) delegated, worktree: interface only, on the existing port. Focus-aware movement and scrolling, mouse focus and row clicks, explorer toggling, search, reload by key and by timer, history growth, sizes text format and its file in `main.rs`. `Enter` on a file does nothing yet.
-- [ ] T3 (S1, S2, S5) delegated after T1 and T2 are merged: WIP row, Status `changes` line, uncommitted files in Files changed and Explorer, working tree in the idle check, the diff modal.
+- [ ] T3 (S1, S2, S5, S10) delegated after T1 and T2 are merged: WIP row, Status `changes` line, uncommitted files in Files changed and Explorer, working tree in the idle check, the diff modal, hiding the side columns.
 - [ ] T4 (S9) inline: version, `--version`, `--help`, changelog, tag.
 
 Route evidence: Writer trigger (b), long-session context backstop, for T1-T3. T1 and T2 have disjoint edit surfaces and run together in isolated worktrees; T3 needs both merged.
@@ -43,5 +46,7 @@ Route evidence: Writer trigger (b), long-session context backstop, for T1-T3. T1
 ## Log
 
 - L1 (2026-12-24) User request, verbatim: "implementa todo esto", pasting the eight items quoted in S1-S8 under the heading "Lo que falta para usarla a diario". Sent right after "crea la versión 1.0.0", which is S9.
+- L4 T1 returned: 19 new tests, 164 passing; parent spot check re-ran `cargo test` in the worktree (164 passed) and checked the diff against the allowed surfaces. Finding: `git diff` rewrites the index even with `GIT_OPTIONAL_LOCKS=0`, so the working tree is read with `git status` and `git diff-index`. Open for T3: `working_changes` starts two processes and walks the working tree; measure it before putting it in the 2-second check.
+- L5 (2026-12-24) User, verbatim, while T2 was running: "agrgea boton y comando para ocultar los paneles de la derehc o de la izquierda". Added as S10 and queued in T3, because T2 owns the files it touches.
 - L2 Engram mirror `odd/daily-use/tasks`: pending. `mem_save` is refused in auto mode because a hook rewrites its input.
 - L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push. The repository still has no remote.
