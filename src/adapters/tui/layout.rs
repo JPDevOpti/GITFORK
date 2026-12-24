@@ -30,7 +30,7 @@ impl Default for Sizes {
     fn default() -> Self {
         Self {
             left: 32,
-            right: 36,
+            right: 48,
             status: 5,
             branches: 12,
             versions: 6,
@@ -331,9 +331,9 @@ mod tests {
         assert_eq!(regions.branches, Rect::new(0, 6, 32, 12));
         assert_eq!(regions.versions, Rect::new(0, 18, 32, 6));
         assert_eq!(regions.files, Rect::new(0, 24, 32, 15));
-        assert_eq!(regions.graph, Rect::new(32, 1, 72, 31));
-        assert_eq!(regions.commands, Rect::new(32, 32, 72, 7));
-        assert_eq!(regions.explorer, Rect::new(104, 1, 36, 38));
+        assert_eq!(regions.graph, Rect::new(32, 1, 60, 31));
+        assert_eq!(regions.commands, Rect::new(32, 32, 60, 7));
+        assert_eq!(regions.explorer, Rect::new(92, 1, 48, 38));
     }
 
     #[test]
@@ -478,8 +478,8 @@ mod tests {
 
         assert_eq!(at(31, 10), Some(Divider::LeftOfGraph));
         assert_eq!(at(32, 10), Some(Divider::LeftOfGraph));
-        assert_eq!(at(103, 20), Some(Divider::RightOfGraph));
-        assert_eq!(at(104, 20), Some(Divider::RightOfGraph));
+        assert_eq!(at(91, 20), Some(Divider::RightOfGraph));
+        assert_eq!(at(92, 20), Some(Divider::RightOfGraph));
         assert_eq!(at(10, 5), Some(Divider::BelowStatus));
         assert_eq!(at(10, 6), Some(Divider::BelowStatus));
         assert_eq!(at(10, 17), Some(Divider::BelowBranches));

@@ -36,4 +36,5 @@ Route evidence: all inline; no Writer trigger (units share the port, the snapsho
 - L5 Decision: "ultimo commit subido" is read as the newest commit on any remote branch (my interpretation).
 - L6 Checked against real repositories with a throwaway text dump of the screen (SYMPHONY, 404 commits); fixes: adaptive label column, compact explorer tree, clipped status line.
 - L7 (2026-12-24) User, verbatim, with a screenshot of the border between Graph and Explorer: "sebe permitir hacer mas pequep o mas grande los paneles"
+- L8 (2026-12-24) User, verbatim, with a screenshot of the Explorer cutting file names: "esye de  base debe ser amas grande". Default Explorer width raised from 36 to 48 columns (my choice of value). RED: 2 failing, GREEN: 117.
 - L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push.
