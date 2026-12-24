@@ -13,21 +13,89 @@ use gitfork::adapters::tui::layout::Sizes;
 use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::execute;
 
-/// Usage: `gitfork [path]`. Opens the repository containing `path`, or the
-/// current directory when no path is given.
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("gitfork: {error}");
-            ExitCode::FAILURE
-        }
-    }
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Exit code for a command line that could not be understood.
+const USAGE_ERROR: u8 = 2;
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    /// Open the repository at this path, or at the current directory.
+    Open(Option<PathBuf>),
+    Version,
+    Help,
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
-    let path = match env::args_os().nth(1) {
-        Some(argument) => PathBuf::from(argument),
+/// Reads the arguments after the program name. `--help` and `--version` win
+/// wherever they appear, as they do in most command-line tools.
+fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut path = None;
+    let mut wanted = None;
+
+    for argument in arguments {
+        let text = argument.to_string_lossy();
+        match text.as_ref() {
+            "-h" | "--help" => wanted = Some(Command::Help),
+            // Help answers more than the version does, so it is kept.
+            "-V" | "--version" => wanted = wanted.or(Some(Command::Version)),
+            option if option.starts_with('-') && option != "-" => {
+                return Err(format!("unknown option '{option}'"));
+            }
+            _ if path.is_some() => {
+                return Err(format!("expected one path, got a second one: '{text}'"));
+            }
+            _ => path = Some(PathBuf::from(argument)),
+        }
+    }
+
+    Ok(wanted.unwrap_or(Command::Open(path)))
+}
+
+fn help() -> String {
+    format!(
+        "gitfork {VERSION}
+{description}
+
+Usage: gitfork [PATH]
+
+Arguments:
+  [PATH]  Repository to open, or any folder inside it [default: current folder]
+
+Options:
+  -h, --help     Print this help
+  -V, --version  Print the version
+
+Inside gitfork, the bottom line lists the keys; press q to quit.
+",
+        description = env!("CARGO_PKG_DESCRIPTION")
+    )
+}
+
+fn main() -> ExitCode {
+    let command = match parse(env::args_os().skip(1)) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("gitfork: {message}\nTry 'gitfork --help'.");
+            return ExitCode::from(USAGE_ERROR);
+        }
+    };
+
+    match command {
+        Command::Version => println!("gitfork {VERSION}"),
+        Command::Help => print!("{}", help()),
+        Command::Open(path) => {
+            if let Err(error) = run(path) {
+                eprintln!("gitfork: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let path = match path {
+        Some(path) => path,
         None => env::current_dir()?,
     };
 
@@ -86,6 +154,67 @@ fn save_sizes(file: &Path, sizes: Sizes) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parsed(arguments: &[&str]) -> Result<Command, String> {
+        parse(arguments.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn no_arguments_open_the_current_directory() {
+        assert_eq!(parsed(&[]), Ok(Command::Open(None)));
+    }
+
+    #[test]
+    fn a_path_opens_that_repository() {
+        assert_eq!(
+            parsed(&["/work/pathsys"]),
+            Ok(Command::Open(Some(PathBuf::from("/work/pathsys"))))
+        );
+    }
+
+    #[test]
+    fn version_and_help_have_a_long_and_a_short_form() {
+        assert_eq!(parsed(&["--version"]), Ok(Command::Version));
+        assert_eq!(parsed(&["-V"]), Ok(Command::Version));
+        assert_eq!(parsed(&["--help"]), Ok(Command::Help));
+        assert_eq!(parsed(&["-h"]), Ok(Command::Help));
+    }
+
+    #[test]
+    fn help_and_version_win_over_a_path() {
+        assert_eq!(parsed(&["/work/pathsys", "--help"]), Ok(Command::Help));
+        assert_eq!(
+            parsed(&["--version", "/work/pathsys"]),
+            Ok(Command::Version)
+        );
+    }
+
+    #[test]
+    fn unknown_option_is_rejected_by_name() {
+        assert_eq!(
+            parsed(&["--verbose"]),
+            Err("unknown option '--verbose'".to_owned())
+        );
+    }
+
+    #[test]
+    fn second_path_is_rejected() {
+        assert_eq!(
+            parsed(&["/work/one", "/work/two"]),
+            Err("expected one path, got a second one: '/work/two'".to_owned())
+        );
+    }
+
+    #[test]
+    fn help_shows_the_version_the_usage_and_every_option() {
+        let help = help();
+
+        assert!(help.starts_with(&format!("gitfork {VERSION}\n")), "{help}");
+        for text in ["Usage: gitfork [PATH]", "-h, --help", "-V, --version"] {
+            assert!(help.contains(text), "{text} missing in:\n{help}");
+        }
+        assert!(help.ends_with('\n'));
+    }
 
     fn custom_sizes() -> Sizes {
         Sizes {

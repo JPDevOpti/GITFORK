@@ -7,6 +7,13 @@ branch, with the branches, versions, changed files and project tree around it.
 > from its working tree. Nothing changes the repository yet: the Commands menu
 > is shown but not connected (see [Roadmap](#roadmap)).
 
+## Install
+
+```sh
+cargo install --path .   # puts `gitfork` in ~/.cargo/bin
+gitfork --version
+```
+
 ## Quick path
 
 1. Build and run inside any git repository:
