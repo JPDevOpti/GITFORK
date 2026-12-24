@@ -116,8 +116,14 @@ pub struct App<W: Workspace> {
 
 impl<W: Workspace> App<W> {
     /// Reads `repository` and starts on its checked-out commit. `workspace`
-    /// is where other projects are found when the user switches.
-    pub fn new(workspace: W, repository: W::Repository, now: i64) -> Result<Self, RepositoryError> {
+    /// is where other projects are found when the user switches, and `sizes`
+    /// the panel sizes to start with.
+    pub fn new(
+        workspace: W,
+        repository: W::Repository,
+        now: i64,
+        sizes: Sizes,
+    ) -> Result<Self, RepositoryError> {
         let snapshot = Snapshot::load(&repository, COMMIT_LIMIT)?;
 
         let mut app = Self {
@@ -137,9 +143,9 @@ impl<W: Workspace> App<W> {
             tree: Vec::new(),
             folds: HashMap::new(),
             cursors: Cursors::default(),
-            sizes: Sizes::default(),
+            sizes,
             screen: INITIAL_SCREEN,
-            regions: Sizes::default().regions(INITIAL_SCREEN),
+            regions: sizes.regions(INITIAL_SCREEN),
             dragging: None,
             picker: None,
             search: None,
@@ -150,6 +156,11 @@ impl<W: Workspace> App<W> {
         app.reset_cursors();
         app.refresh();
         Ok(app)
+    }
+
+    /// The panel sizes as the user left them, to remember for next time.
+    pub fn sizes(&self) -> Sizes {
+        self.sizes
     }
 
     /// True while the list of projects is open.
@@ -993,7 +1004,7 @@ mod tests {
     }
 
     fn app() -> App<FakeWorkspace> {
-        App::new(workspace(), repository(), NOW).unwrap()
+        App::new(workspace(), repository(), NOW, Sizes::default()).unwrap()
     }
 
     /// A second project, with one commit of its own.
@@ -1168,7 +1179,7 @@ mod tests {
     }
 
     fn app_of(repository: FakeRepository) -> App<FakeWorkspace> {
-        App::new(FakeWorkspace::default(), repository, NOW).unwrap()
+        App::new(FakeWorkspace::default(), repository, NOW, Sizes::default()).unwrap()
     }
 
     /// The sample repository with twenty more local branches, `topic-00` to
@@ -1216,7 +1227,7 @@ mod tests {
         let mut repository = repository();
         repository.head = Some(hash("m2"));
 
-        let app = App::new(FakeWorkspace::default(), repository, NOW).unwrap();
+        let app = App::new(FakeWorkspace::default(), repository, NOW, Sizes::default()).unwrap();
 
         assert!(app.is_running());
         assert_eq!(app.focus(), Panel::Graph);
@@ -1288,6 +1299,56 @@ mod tests {
             row,
             modifiers: KeyModifiers::NONE,
         }
+    }
+
+    #[test]
+    fn starts_with_the_sizes_it_is_given() {
+        let sizes = Sizes {
+            proportional: false,
+            left: 40,
+            right: 50,
+            status: 4,
+            branches: 8,
+            versions: 5,
+            commands: 9,
+        };
+        let mut app = App::new(workspace(), repository(), NOW, sizes).unwrap();
+
+        draw(&mut app);
+        let regions = app.regions();
+
+        assert_eq!((regions.status.width, regions.explorer.width), (40, 50));
+        let heights = [regions.status, regions.branches, regions.versions].map(|r| r.height);
+        assert_eq!(heights, [4, 8, 5]);
+        assert_eq!(regions.commands.height, 9);
+        assert_eq!(app.sizes(), sizes);
+    }
+
+    #[test]
+    fn reports_the_sizes_as_the_user_left_them() {
+        let mut app = app();
+        draw(&mut app);
+        assert_eq!(app.sizes(), Sizes::default());
+        let border = app.regions().graph.right() - 1;
+
+        app.update(Action::Focus(Panel::Status));
+        app.update(Action::Resize(layout::Resize::Taller));
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), border, 10));
+        app.mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            border - 6,
+            10,
+        ));
+
+        let sizes = app.sizes();
+        assert_eq!(sizes.status, Sizes::default().status + 1);
+        assert!(!sizes.proportional, "a column set by hand stays put");
+        assert_eq!(sizes.right, 140 - (border - 6));
+        // Another session starts exactly where this one ended.
+        let mut next = App::new(workspace(), repository(), NOW, sizes).unwrap();
+        draw(&mut app);
+        draw(&mut next);
+        assert_eq!(next.regions(), app.regions());
     }
 
     #[test]
@@ -2063,7 +2124,13 @@ mod tests {
     #[test]
     fn reload_that_fails_keeps_what_is_shown_and_says_why() {
         let workspace = Unreliable::default();
-        let mut app = App::new(workspace.clone(), workspace.repository(), NOW).unwrap();
+        let mut app = App::new(
+            workspace.clone(),
+            workspace.repository(),
+            NOW,
+            Sizes::default(),
+        )
+        .unwrap();
         app.update(Action::SelectNext);
         let start = Instant::now();
 
@@ -2654,7 +2721,7 @@ mod tests {
         let mut workspace = workspace();
         // Listed, but gone by the time it is opened.
         workspace.repositories.truncate(1);
-        let mut app = App::new(workspace, repository(), NOW).unwrap();
+        let mut app = App::new(workspace, repository(), NOW, Sizes::default()).unwrap();
         app.update(Action::OpenProjects);
         app.picker = Some(Picker::new(
             vec![PathBuf::from("/work/gitfork"), PathBuf::from("/work/gone")],
@@ -2675,7 +2742,13 @@ mod tests {
 
     #[test]
     fn list_says_so_when_no_project_is_found() {
-        let mut app = App::new(FakeWorkspace::default(), repository(), NOW).unwrap();
+        let mut app = App::new(
+            FakeWorkspace::default(),
+            repository(),
+            NOW,
+            Sizes::default(),
+        )
+        .unwrap();
 
         app.update(Action::OpenProjects);
 
@@ -2717,7 +2790,13 @@ mod tests {
 
     #[test]
     fn empty_repository_renders_without_commits() {
-        let mut app = App::new(FakeWorkspace::default(), FakeRepository::default(), NOW).unwrap();
+        let mut app = App::new(
+            FakeWorkspace::default(),
+            FakeRepository::default(),
+            NOW,
+            Sizes::default(),
+        )
+        .unwrap();
         app.update(Action::SelectNext);
         app.update(Action::SelectLast);
 

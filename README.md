@@ -19,8 +19,8 @@ branch, with the branches, versions, changed files and project tree around it.
 2. Press `j`/`k` to move through the commits, `q` to quit. `Tab` or a click
    moves the focus to another panel, where the same keys move through its
    list. `/` searches the commits by message, author, hash, branch or tag.
-   Drag a border with the mouse to resize panels, and click the project name
-   or press `o` to open another project. All keys:
+   Drag a border with the mouse to resize panels (the sizes are remembered),
+   and click the project name or press `o` to open another project. All keys:
    [docs/keymap.md](docs/keymap.md).
 3. Run the checks:
 

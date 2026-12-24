@@ -137,9 +137,31 @@ folder changes or when git commits, switches branch or stages in it. Hidden fold
 | `Enter`, click on a project | Open it |
 | `Esc`, `q`, click outside | Close the list and keep the current project |
 
-Sizes last until gitfork is closed. While it runs the terminal reports the
-mouse to gitfork, so selecting text needs the terminal's own override
-(`Shift` + drag in most terminals).
+While it runs the terminal reports the mouse to gitfork, so selecting text
+needs the terminal's own override (`Shift` + drag in most terminals).
+
+## Panel sizes
+
+Sizes are remembered between sessions. They are saved on quit to
+`$XDG_CONFIG_HOME/gitfork/layout`, or to `~/.config/gitfork/layout` when that
+variable is not set, and read at start:
+
+```text
+proportional=true
+left=78
+right=46
+status=5
+branches=12
+versions=6
+commands=7
+```
+
+`left` and `right` are the widths of the side columns, the rest are heights.
+While `proportional` is `true` the side columns follow the width of the
+screen and `left` and `right` are not used; resizing a column by hand turns it
+off. A missing or unreadable file means the default sizes, a missing key its
+default, and unknown keys are ignored. Deleting the file restores the
+defaults.
 
 Graph has no size of its own: making it wider takes one column from each side,
 and making it taller shrinks Commands. Files changed grows by shrinking

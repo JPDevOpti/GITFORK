@@ -23,7 +23,9 @@ adapters/git ─┘       └▶ graph ─▶ domain
 
 `src/main.rs` is the only place that names both adapters: it opens the
 repository and hands it to the interface as a `Repository`, together with a
-`Workspace` that finds and opens the other projects of the machine.
+`Workspace` that finds and opens the other projects of the machine. It also
+owns the one file gitfork writes outside a repository: the panel sizes, read
+at start and saved on quit as the text `layout::Sizes` produces.
 
 ## Interface: state apart from drawing
 
@@ -35,7 +37,7 @@ repository and hands it to the interface as a `Repository`, together with a
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action`; while a search is typed, into text |
 | `adapters/tui/search.rs` | The search being typed and the commits that match it |
 | `adapters/tui/picker.rs` | The modal that lists the projects of the machine |
-| `adapters/tui/layout.rs` | Where each region goes; resizing by key or by dragging a border |
+| `adapters/tui/layout.rs` | Where each region goes; resizing by key or by dragging a border; the sizes as text |
 | `adapters/tui/panels/*.rs` | Pure `render` functions, one per screen region |
 | `adapters/tui/theme.rs` | Colors |
 

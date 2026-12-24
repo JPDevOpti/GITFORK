@@ -14,6 +14,8 @@ pub const MIN_PANEL_HEIGHT: u16 = 3;
 pub const MIN_GRAPH_HEIGHT: u16 = 5;
 
 const WIDTH_STEP: u16 = 2;
+/// Largest size read from the layout file; beyond any terminal.
+const MAX_SAVED_SIZE: u16 = 10_000;
 
 /// Share of the screen width each side column takes by default, in parts per
 /// thousand. Measured on the layout the user set on a full-screen terminal.
@@ -107,6 +109,55 @@ pub enum Resize {
 }
 
 impl Sizes {
+    /// The sizes as text, one `key=value` line each, for the file that
+    /// remembers them between sessions.
+    pub fn to_text(&self) -> String {
+        let Sizes {
+            proportional,
+            left,
+            right,
+            status,
+            branches,
+            versions,
+            commands,
+        } = self;
+        format!(
+            "proportional={proportional}\nleft={left}\nright={right}\nstatus={status}\n\
+             branches={branches}\nversions={versions}\ncommands={commands}\n"
+        )
+    }
+
+    /// Reads what `to_text` wrote. A key that is missing, or whose value
+    /// cannot be read, keeps its default; a key that is not known is ignored.
+    pub fn from_text(text: &str) -> Sizes {
+        let mut sizes = Sizes::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            if key.trim() == "proportional" {
+                sizes.proportional = value.parse().unwrap_or(sizes.proportional);
+                continue;
+            }
+            let size = match key.trim() {
+                "left" => &mut sizes.left,
+                "right" => &mut sizes.right,
+                "status" => &mut sizes.status,
+                "branches" => &mut sizes.branches,
+                "versions" => &mut sizes.versions,
+                "commands" => &mut sizes.commands,
+                _ => continue,
+            };
+            if let Ok(cells) = value.parse::<u16>() {
+                // Resizing adds sizes up; a file edited by hand must not be
+                // able to make that overflow.
+                *size = cells.min(MAX_SAVED_SIZE);
+            }
+        }
+        sizes
+    }
+
     /// These sizes with the side columns worked out for `screen`.
     pub fn resolved(&self, screen: Rect) -> Sizes {
         if !self.proportional {
@@ -617,6 +668,111 @@ mod tests {
         assert_eq!(at(120, 20), None);
         assert_eq!(at(40, 0), None);
         assert_eq!(at(41, 39), None);
+    }
+
+    /// Sizes that differ from the defaults in every field.
+    fn custom_sizes() -> Sizes {
+        Sizes {
+            proportional: false,
+            left: 60,
+            right: 52,
+            status: 4,
+            branches: 9,
+            versions: 8,
+            commands: 5,
+        }
+    }
+
+    #[test]
+    fn sizes_are_written_as_one_key_value_line_each() {
+        assert_eq!(
+            custom_sizes().to_text(),
+            "proportional=false\nleft=60\nright=52\nstatus=4\nbranches=9\nversions=8\ncommands=5\n"
+        );
+    }
+
+    #[test]
+    fn sizes_survive_being_written_and_read_back() {
+        for sizes in [Sizes::default(), custom_sizes()] {
+            assert_eq!(Sizes::from_text(&sizes.to_text()), sizes);
+        }
+    }
+
+    #[test]
+    fn missing_keys_keep_their_defaults() {
+        let sizes = Sizes::from_text("right=52\ncommands=5\n");
+
+        assert_eq!(
+            sizes,
+            Sizes {
+                right: 52,
+                commands: 5,
+                ..Sizes::default()
+            }
+        );
+        assert_eq!(Sizes::from_text(""), Sizes::default());
+    }
+
+    #[test]
+    fn unknown_keys_and_lines_that_are_not_sizes_are_ignored() {
+        let text = "theme=dark\nleft=60\n\nnot a size\n# a note\nzoom=3\nstatus=4\n";
+
+        assert_eq!(
+            Sizes::from_text(text),
+            Sizes {
+                left: 60,
+                status: 4,
+                ..Sizes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn values_that_cannot_be_read_keep_their_defaults() {
+        let text = "left=wide\nright=-3\nstatus=\nproportional=maybe\nbranches=9\n";
+
+        assert_eq!(
+            Sizes::from_text(text),
+            Sizes {
+                branches: 9,
+                ..Sizes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn spaces_around_keys_and_values_do_not_matter() {
+        let sizes = Sizes::from_text("  left = 60 \r\nproportional =false\n");
+
+        assert_eq!(
+            sizes,
+            Sizes {
+                proportional: false,
+                left: 60,
+                ..Sizes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn sizes_too_big_for_any_screen_still_lay_out_and_resize() {
+        let text = "proportional=false\nleft=65535\nright=65535\nstatus=65535\nbranches=65535\nversions=65535\ncommands=65535\n";
+        let mut sizes = Sizes::from_text(text);
+
+        let regions = sizes.regions(SCREEN);
+        assert!(regions.graph.width >= MIN_CENTER_WIDTH);
+        assert!(regions.files.height >= MIN_PANEL_HEIGHT);
+        for panel in Panel::ALL {
+            for change in [
+                Resize::Wider,
+                Resize::Taller,
+                Resize::Narrower,
+                Resize::Shorter,
+            ] {
+                sizes.resize(panel, change, SCREEN);
+            }
+        }
+        assert_eq!(sizes.regions(SCREEN).key_bar.height, 1);
     }
 
     #[test]
