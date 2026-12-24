@@ -1,6 +1,7 @@
 //! `Repository` backed by gitoxide, which reads the repository in process
 //! without starting `git`.
 
+mod inspect;
 mod log;
 mod refs;
 #[cfg(test)]
@@ -11,7 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::app::ports::{Repository, RepositoryError};
-use crate::domain::{Branch, Commit, Tag};
+use crate::domain::{Branch, Commit, FileChange, Hash, Tag};
 
 #[derive(Debug)]
 pub enum GitError {
@@ -81,6 +82,20 @@ impl Repository for GitRepository {
     fn tags(&self) -> Result<Vec<Tag>, RepositoryError> {
         refs::tags(&self.repo)
     }
+
+    fn head_commit(&self) -> Result<Option<Hash>, RepositoryError> {
+        // A repository without commits has a HEAD that resolves to nothing.
+        let head = self.repo.head_commit().ok();
+        Ok(head.map(|commit| Hash(commit.id.to_string())))
+    }
+
+    fn changes(&self, commit: &Commit) -> Result<Vec<FileChange>, RepositoryError> {
+        inspect::changes(&self.root, commit)
+    }
+
+    fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError> {
+        inspect::files(&self.root, commit)
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +126,29 @@ mod tests {
             error.to_string(),
             format!("not a git repository: {}", dir.path().display())
         );
+    }
+
+    #[test]
+    fn head_commit_is_the_checked_out_commit_even_when_detached() {
+        let mut fixture = TestRepo::new();
+        let first = fixture.commit("first");
+        let second = fixture.commit("second");
+
+        let on_branch = GitRepository::open(fixture.path()).unwrap();
+        assert_eq!(on_branch.head_commit().unwrap(), Some(Hash(second)));
+
+        fixture.git(&["switch", "--quiet", "--detach", &first]);
+        let detached = GitRepository::open(fixture.path()).unwrap();
+        assert_eq!(detached.head_commit().unwrap(), Some(Hash(first)));
+    }
+
+    #[test]
+    fn head_commit_is_none_in_a_repository_without_commits() {
+        let fixture = TestRepo::new();
+
+        let repository = GitRepository::open(fixture.path()).unwrap();
+
+        assert_eq!(repository.head_commit().unwrap(), None);
     }
 
     #[test]

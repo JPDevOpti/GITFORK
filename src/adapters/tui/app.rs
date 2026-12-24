@@ -111,35 +111,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::ports::RepositoryError;
-    use crate::domain::{Branch, Commit, Tag};
+    use crate::app::testing::FakeRepository;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Position;
-    use std::path::Path;
-
-    struct FakeRepository;
-
-    impl Repository for FakeRepository {
-        fn root(&self) -> &Path {
-            Path::new("/work/gitfork")
-        }
-
-        fn commits(&self, _limit: usize) -> Result<Vec<Commit>, RepositoryError> {
-            Ok(Vec::new())
-        }
-
-        fn branches(&self) -> Result<Vec<Branch>, RepositoryError> {
-            Ok(Vec::new())
-        }
-
-        fn tags(&self) -> Result<Vec<Tag>, RepositoryError> {
-            Ok(Vec::new())
-        }
-    }
 
     fn app() -> App {
-        App::new(&FakeRepository)
+        App::new(&FakeRepository::default())
     }
 
     fn draw(app: &App) -> Terminal<TestBackend> {

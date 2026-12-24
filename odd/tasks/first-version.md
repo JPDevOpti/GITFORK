@@ -18,7 +18,7 @@ Branch: `feat/first-version` (from `feat/read-repository`). Delivery strategy: a
 ## Tasks
 
 - [x] T1 (S1) inline: lane layout algorithm in `src/graph` (children-first ordering + lanes). RED: 10 failing, GREEN: 45 passing.
-- [ ] T2 (S1-S4, S8) inline: `app` snapshot: load commits/branches/tags, labels per commit, versions, last push, ages.
+- [x] T2 (S1-S4, S8) inline: `app` snapshot: load commits/branches/tags, labels per commit, versions, last push, ages. Also the port and git adapter half of T5 (`changes`, `files`, `head_commit`). RED: 18 failing, GREEN: 67 passing.
 - [ ] T3 (S1) inline: graph panel with box-drawing lanes, selection and scrolling.
 - [ ] T4 (S2-S4, S8) inline: status, branches, versions panels and top bar.
 - [ ] T5 (S5, S6) inline: commit files and project tree (port + git adapter + panels).
@@ -30,4 +30,6 @@ Route evidence: all inline; no Writer trigger (units share the port, the snapsho
 
 - L1 (2026-12-24) User request, verbatim: "sigue con el siguiente paso para dejar listo el sistema  cuando tengas la primera versión correlo para yo verlo"
 - L2 Engram mirror `odd/first-version/tasks`: pending. `mem_save` is refused in auto mode because a hook rewrites its input.
+- L4 Decision: commit details (`changes`, `files`) use the `git` binary, one process per selected commit; gix stays for the bulk reads. Reason: git already yields per-file line counts.
+- L5 Decision: "ultimo commit subido" is read as the newest commit on any remote branch (my interpretation).
 - L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push.

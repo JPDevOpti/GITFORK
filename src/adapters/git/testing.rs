@@ -54,6 +54,23 @@ impl TestRepo {
         self.commit_as("jp", message)
     }
 
+    /// Writes `content` to `path`, relative to the repository root.
+    pub fn write(&self, path: &str, content: &str) {
+        let file = self.dir.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+
+    pub fn remove(&self, path: &str) {
+        std::fs::remove_file(self.dir.path().join(path)).unwrap();
+    }
+
+    /// Stages every change in the working tree and commits it.
+    pub fn commit_all(&mut self, message: &str) -> String {
+        self.git(&["add", "--all"]);
+        self.commit(message)
+    }
+
     /// Author timestamp the next `commit` call will use.
     pub fn next_timestamp(&self) -> i64 {
         (Self::BASE_DATE + self.clock + 60) as i64

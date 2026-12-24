@@ -1,8 +1,8 @@
 use std::error::Error;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::domain::{Branch, Commit, Tag};
+use crate::domain::{Branch, Commit, FileChange, Hash, Tag};
 
 /// What the application needs from a git repository.
 ///
@@ -11,6 +11,9 @@ use crate::domain::{Branch, Commit, Tag};
 pub trait Repository {
     /// Absolute path of the working tree root.
     fn root(&self) -> &Path;
+
+    /// Commit that is checked out, or `None` in a repository without commits.
+    fn head_commit(&self) -> Result<Option<Hash>, RepositoryError>;
 
     /// Up to `limit` commits reachable from any branch, any tag or `HEAD`,
     /// newest commit date first and without duplicates.
@@ -25,6 +28,13 @@ pub trait Repository {
     /// Tags that point at a commit, sorted by name. Annotated tags report the
     /// commit they were made on, not the tag object.
     fn tags(&self) -> Result<Vec<Tag>, RepositoryError>;
+
+    /// Files `commit` changed compared with its first parent, sorted by path.
+    /// A commit without parents reports every file as added.
+    fn changes(&self, commit: &Commit) -> Result<Vec<FileChange>, RepositoryError>;
+
+    /// Every file tracked at `commit`, relative to the root and sorted.
+    fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError>;
 }
 
 /// A repository could not be read. `context` says what was being attempted.
