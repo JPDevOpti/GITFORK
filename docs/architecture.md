@@ -30,6 +30,7 @@ repository and hands it to the interface as a `Repository`, together with a
 | File | Role |
 |------|------|
 | `adapters/tui/app.rs` | Holds state; `update` changes it and `refresh` loads the selected commit |
+| `adapters/tui/cursor.rs` | Cursor row and scroll of the panels that list rows |
 | `adapters/tui/details.rs` | Files and project tree of the selected commit |
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action` |
 | `adapters/tui/picker.rs` | The modal that lists the projects of the machine |
@@ -38,7 +39,10 @@ repository and hands it to the interface as a `Repository`, together with a
 | `adapters/tui/theme.rs` | Colors |
 
 A key press flows one way: `keymap::action_for` → `App::update` → `App::render`.
-The repository is read once into `app::Snapshot` at start; panels never touch it.
+The mouse goes through `App::mouse`, which finds what is under the pointer
+with `layout::Regions` and `panels::rows_area`, the same rectangles the panels
+draw in. The repository is read once into `app::Snapshot` at start; panels
+never touch it.
 
 ## Decisions
 
@@ -54,5 +58,7 @@ The repository is read once into `app::Snapshot` at start; panels never touch it
 
 1. Add a variant to `Panel` in `adapters/tui/panels/mod.rs`, with its number and label.
 2. Create `adapters/tui/panels/<name>.rs` with a `render` function.
-3. Give it an area in `layout::Regions` and draw it in `App::render`.
+3. Give it an area in `layout::Regions` (and in `Regions::of`) and draw it in
+   `App::render`. If it lists rows, say where in `panels::rows_area`, give it
+   a cursor in `cursor::Cursors` and draw the rows with `panels::draw_rows`.
 4. Extend the layout tests in `adapters/tui/app.rs`.

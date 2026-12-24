@@ -4,12 +4,13 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 
 | Key | Action |
 |-----|--------|
-| `j`, `Down` | Select the next (older) commit |
-| `k`, `Up` | Select the previous (newer) commit |
-| `g`, `Home` | Select the first commit |
-| `G`, `End` | Select the last commit |
+| `j`, `Down` | Move down in the focused panel |
+| `k`, `Up` | Move up in the focused panel |
+| `g`, `Home` | Go to the first row |
+| `G`, `End` | Go to the last row |
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
+| `Enter` | On a branch or a version: select its commit in the graph |
 | `0` | Focus Graph |
 | `1` | Focus Status |
 | `2` | Focus Branches |
@@ -23,13 +24,39 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `Shift+Tab` | Focus the previous panel |
 | `q`, `Ctrl+C` | Quit |
 
+## Movement
+
+The movement keys act on the focused panel.
+
+| Focused panel | What moves |
+|---------------|------------|
+| Graph | The selected commit; next is the older one |
+| Branches, Versions, Files changed, Explorer | The cursor row; the list scrolls to keep it in view |
+| Status | Nothing |
+
+The cursor row is drawn as a band across the focused panel. While they are
+not focused, Branches keeps the band on the checked-out branch and Versions
+on its first row, which says where the checked-out commit stands. In
+Branches the cursor steps over the `LOCAL` and `REMOTE` headings.
+
+`Enter` on a branch or a version selects its commit in the graph, when that
+commit is among the loaded ones. On the first row of Versions it selects the
+checked-out commit. On a file it does nothing yet.
+
 ## Mouse
 
 | Gesture | Action |
 |---------|--------|
 | Click the project name in the top bar | Open the list of projects |
 | Drag a border between two panels | Resize the panels on both sides |
-| Wheel | Move the selected commit three at a time |
+| Click inside a panel | Focus it |
+| Click a commit in the graph | Select it |
+| Click a row of a list | Move the cursor of that panel to it |
+| Wheel over the graph | Move the selected commit three at a time |
+| Wheel over a list | Scroll it three rows; the cursor follows only to stay in view |
+
+A border is shared by the panels on both sides, so pressing on it always
+starts a drag and never counts as a click on either panel.
 
 ## List of projects
 

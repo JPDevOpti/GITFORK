@@ -10,7 +10,8 @@ pub enum Action {
     Focus(Panel),
     FocusNext,
     FocusPrevious,
-    /// Move the selected commit; all of these act on the graph.
+    /// Move within the focused panel: the selected commit in the graph, the
+    /// cursor row in a panel that lists rows.
     SelectNext,
     SelectPrevious,
     SelectFirst,
@@ -21,8 +22,10 @@ pub enum Action {
     Resize(Resize),
     /// Show the list of projects to switch to another one.
     OpenProjects,
-    /// Accept or dismiss what is open, such as the project list.
+    /// Act on the cursor row of the focused panel, or accept what is open,
+    /// such as the project list.
     Confirm,
+    /// Dismiss what is open.
     Cancel,
 }
 
@@ -104,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn vim_keys_and_arrows_move_the_selected_commit() {
+    fn vim_keys_and_arrows_move_within_the_focused_panel() {
         let cases = [
             (KeyCode::Char('j'), Action::SelectNext),
             (KeyCode::Down, Action::SelectNext),
@@ -150,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_d_and_ctrl_u_page_through_the_graph() {
+    fn ctrl_d_and_ctrl_u_move_one_page() {
         assert_eq!(control('d'), Some(Action::PageDown));
         assert_eq!(control('u'), Some(Action::PageUp));
     }

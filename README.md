@@ -16,9 +16,11 @@ branch, with the branches, versions, changed files and project tree around it.
    cargo run -- <path>  # another repository
    ```
 
-2. Press `j`/`k` to move through the commits, `q` to quit. Drag a border with the
-   mouse to resize panels, and click the project name or press `o` to open
-   another project. All keys: [docs/keymap.md](docs/keymap.md).
+2. Press `j`/`k` to move through the commits, `q` to quit. `Tab` or a click
+   moves the focus to another panel, where the same keys move through its
+   list. Drag a border with the mouse to resize panels, and click the project
+   name or press `o` to open another project. All keys:
+   [docs/keymap.md](docs/keymap.md).
 3. Run the checks:
 
    ```sh
@@ -62,6 +64,6 @@ Keys: [docs/keymap.md](docs/keymap.md).
 - [x] Status, Branches, Versions, Files changed and Explorer panels
 - [ ] Commands menu connected to git (checkout, merge, rebase, push...)
 - [ ] Working tree status: modified and untracked files
-- [ ] Scrolling inside the side panels
+- [x] Scrolling inside the side panels
 - [ ] History beyond the newest 5000 commits
 - [ ] Pixel renderer for terminals with the Kitty graphics protocol

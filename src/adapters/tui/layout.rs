@@ -65,6 +65,28 @@ pub struct Regions {
     pub key_bar: Rect,
 }
 
+impl Regions {
+    /// Where `panel` is drawn, border included.
+    pub fn of(&self, panel: Panel) -> Rect {
+        match panel {
+            Panel::Graph => self.graph,
+            Panel::Status => self.status,
+            Panel::Branches => self.branches,
+            Panel::Versions => self.versions,
+            Panel::Files => self.files,
+            Panel::Explorer => self.explorer,
+        }
+    }
+
+    /// The panel under the mouse position `at`. The bars and the Commands
+    /// menu are not panels.
+    pub fn panel_at(&self, at: Position) -> Option<Panel> {
+        Panel::ALL
+            .into_iter()
+            .find(|panel| self.of(*panel).contains(at))
+    }
+}
+
 /// A border between two regions that can be dragged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Divider {
@@ -595,6 +617,29 @@ mod tests {
         assert_eq!(at(120, 20), None);
         assert_eq!(at(40, 0), None);
         assert_eq!(at(41, 39), None);
+    }
+
+    #[test]
+    fn panel_at_finds_the_panel_under_the_mouse_border_included() {
+        let regions = Sizes::default().regions(SCREEN);
+
+        for panel in Panel::ALL {
+            let area = regions.of(panel);
+            let corner = Position::new(area.x, area.y);
+            let middle = Position::new(area.x + area.width / 2, area.y + area.height / 2);
+            assert_eq!(regions.panel_at(corner), Some(panel));
+            assert_eq!(regions.panel_at(middle), Some(panel));
+        }
+    }
+
+    #[test]
+    fn no_panel_on_the_bars_or_on_the_commands_menu() {
+        let regions = Sizes::default().regions(SCREEN);
+
+        for area in [regions.top_bar, regions.key_bar, regions.commands] {
+            let middle = Position::new(area.x + area.width / 2, area.y + area.height / 2);
+            assert_eq!(regions.panel_at(middle), None);
+        }
     }
 
     #[test]

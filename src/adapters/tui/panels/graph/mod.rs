@@ -5,9 +5,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Block;
 
-use super::{Panel, bordered, fit, short, spread};
+use super::{Panel, bordered, draw_rows, fit, rows_area, short, spread};
 use crate::adapters::tui::theme::Theme;
 use crate::app::{LabelKind, Snapshot, age};
 
@@ -18,8 +17,6 @@ const MAX_GRAPH_WIDTH: usize = 24;
 const AUTHOR_WIDTH: usize = 8;
 const AGE_WIDTH: usize = 4;
 const HASH_WIDTH: usize = 7;
-/// Borders, column headings and the position line.
-const CHROME_ROWS: u16 = 4;
 
 /// What the graph needs to know besides the repository itself.
 #[derive(Debug, Clone, Copy)]
@@ -34,7 +31,7 @@ pub struct View {
 
 /// How many commits fit in a graph panel of this size.
 pub fn visible_rows(area: Rect) -> usize {
-    usize::from(area.height.saturating_sub(CHROME_ROWS))
+    usize::from(rows_area(Panel::Graph, area).height)
 }
 
 /// Commit graph of every branch: lanes, branch and tag labels, message,
@@ -78,24 +75,23 @@ pub fn render(
     );
     frame.render_widget(Line::styled(headings, dim), line_at(0));
 
-    let rows = visible_rows(area);
-    let last = (view.scroll + rows).min(snapshot.commits.len());
-    for (offset, position) in (view.scroll..last).enumerate() {
-        let rect = line_at(offset as u16 + 1);
-        let selected = position == view.selected;
-        if selected {
-            frame.render_widget(Block::new().style(Style::new().bg(theme.selection)), rect);
-        }
-        let line = commit_line(
-            snapshot,
-            position,
-            selected,
-            view.now,
-            (labels_width, graph_width, summary_width),
-            theme,
-        );
-        frame.render_widget(line, rect);
-    }
+    draw_rows(
+        frame,
+        rows_area(Panel::Graph, area),
+        (snapshot.commits.len(), view.scroll),
+        Some(view.selected),
+        theme,
+        |position| {
+            commit_line(
+                snapshot,
+                position,
+                position == view.selected,
+                view.now,
+                (labels_width, graph_width, summary_width),
+                theme,
+            )
+        },
+    );
 
     let position = format!("{} of {}", view.selected + 1, snapshot.commits.len());
     let note = if view.truncated {

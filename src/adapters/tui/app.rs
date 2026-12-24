@@ -1,4 +1,5 @@
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use ratatui::crossterm::event::{
@@ -9,29 +10,65 @@ use ratatui::style::Style;
 use ratatui::widgets::Block;
 use ratatui::{DefaultTerminal, Frame};
 
+use super::cursor::{Cursor, Cursors};
 use super::details::Details;
 use super::keymap::{self, Action};
 use super::layout::{self, Divider, Regions, Sizes};
-use super::panels::{self, Panel, graph, short};
+use super::panels::explorer::{TreeLine, TreeLineKind};
+use super::panels::{self, Panel, branches, explorer, graph, short, versions};
 use super::picker::Picker;
 use super::theme::Theme;
-use crate::app::Snapshot;
 use crate::app::ports::{Repository, RepositoryError, Workspace};
+use crate::app::{Snapshot, Versions};
+use crate::domain::Hash;
 
 /// Commits loaded at start. Older history is left out until it can be
 /// loaded on demand.
 pub const COMMIT_LIMIT: usize = 5000;
 
-/// Commits the mouse wheel moves the selection by.
-const WHEEL_STEP: usize = 3;
+/// Rows one notch of the mouse wheel moves.
+const WHEEL_STEP: isize = 3;
 /// Screen assumed until the first frame is drawn.
 const INITIAL_SCREEN: Rect = Rect::new(0, 0, 160, 48);
+
+/// How far a movement key goes in the focused panel.
+#[derive(Debug, Clone, Copy)]
+enum Motion {
+    Rows(isize),
+    Pages(isize),
+    First,
+    Last,
+}
+
+impl Motion {
+    /// Moves `cursor` in a list of `len` rows shown `page` rows at a time.
+    fn apply(self, cursor: &mut Cursor, len: usize, page: usize) {
+        match self {
+            Motion::Rows(rows) => cursor.move_by(rows, len),
+            Motion::Pages(pages) => cursor.move_by(pages * page.max(1) as isize, len),
+            Motion::First => cursor.move_to(0, len),
+            Motion::Last => cursor.move_to(usize::MAX, len),
+        }
+    }
+
+    /// True when the cursor travels towards the end of the list.
+    fn is_forward(self) -> bool {
+        match self {
+            Motion::Rows(rows) | Motion::Pages(rows) => rows > 0,
+            Motion::First => true,
+            Motion::Last => false,
+        }
+    }
+}
 
 /// State of the interface and the only place that changes it.
 pub struct App<W: Workspace> {
     workspace: W,
     repository: W::Repository,
     snapshot: Snapshot,
+    /// Worked out once per snapshot: it walks the history of the checked-out
+    /// commit.
+    versions: Versions,
     /// Seconds since the Unix epoch, used to show how old commits are.
     now: i64,
     selected: usize,
@@ -39,6 +76,10 @@ pub struct App<W: Workspace> {
     /// Commits the graph showed the last time it was drawn; one page.
     page: usize,
     details: Option<Details>,
+    /// Rows the Explorer lists for the commit `details` belongs to.
+    tree: Vec<TreeLine>,
+    /// Where the user is in each side panel.
+    cursors: Cursors,
     sizes: Sizes,
     /// Size of the terminal and where each region was last drawn; resizing
     /// and the mouse work on these.
@@ -63,11 +104,14 @@ impl<W: Workspace> App<W> {
             workspace,
             repository,
             selected: checked_out(&snapshot),
+            versions: snapshot.versions(),
             snapshot,
             now,
             scroll: 0,
             page: 1,
             details: None,
+            tree: Vec::new(),
+            cursors: Cursors::default(),
             sizes: Sizes::default(),
             screen: INITIAL_SCREEN,
             regions: Sizes::default().regions(INITIAL_SCREEN),
@@ -77,6 +121,7 @@ impl<W: Workspace> App<W> {
             running: true,
             theme: Theme::default(),
         };
+        app.reset_cursors();
         app.refresh();
         Ok(app)
     }
@@ -112,25 +157,130 @@ impl<W: Workspace> App<W> {
             return;
         }
 
-        let last = self.snapshot.commits.len().saturating_sub(1);
-        let page = self.page.max(1);
         match action {
             Action::Quit => self.running = false,
             Action::Focus(panel) => self.focus = panel,
             Action::FocusNext => self.focus = self.focus.next(),
             Action::FocusPrevious => self.focus = self.focus.previous(),
-            Action::SelectNext => self.selected = (self.selected + 1).min(last),
-            Action::SelectPrevious => self.selected = self.selected.saturating_sub(1),
-            Action::SelectFirst => self.selected = 0,
-            Action::SelectLast => self.selected = last,
-            Action::PageDown => self.selected = (self.selected + page).min(last),
-            Action::PageUp => self.selected = self.selected.saturating_sub(page),
+            Action::SelectNext => self.move_cursor(Motion::Rows(1)),
+            Action::SelectPrevious => self.move_cursor(Motion::Rows(-1)),
+            Action::SelectFirst => self.move_cursor(Motion::First),
+            Action::SelectLast => self.move_cursor(Motion::Last),
+            Action::PageDown => self.move_cursor(Motion::Pages(1)),
+            Action::PageUp => self.move_cursor(Motion::Pages(-1)),
             Action::Resize(change) => self.sizes.resize(self.focus, change, self.screen),
             Action::OpenProjects => self.open_picker(),
-            // Nothing is open to confirm or dismiss.
-            Action::Confirm | Action::Cancel => {}
+            Action::Confirm => self.activate(),
+            // Nothing is open to dismiss.
+            Action::Cancel => {}
         }
     }
+
+    /// Moves within the focused panel: the selected commit in the graph, the
+    /// cursor in a panel that lists rows. Status has nothing to move.
+    fn move_cursor(&mut self, motion: Motion) {
+        let panel = self.focus;
+        if panel == Panel::Graph {
+            let mut commits = Cursor {
+                row: self.selected,
+                scroll: self.scroll,
+            };
+            motion.apply(&mut commits, self.snapshot.commits.len(), self.page);
+            self.selected = commits.row;
+            return;
+        }
+
+        let (len, page) = (self.list_len(panel), self.list_height(panel));
+        let Some(cursor) = self.cursors.of(panel) else {
+            return;
+        };
+        motion.apply(cursor, len, page);
+        if panel == Panel::Branches {
+            self.keep_cursor_on_a_branch(motion.is_forward());
+            // Arriving at the first branch of a kind shows its heading too.
+            let cursor = &mut self.cursors.branches;
+            cursor.scroll = cursor.scroll.min(cursor.row.saturating_sub(1));
+        }
+    }
+
+    /// Headings are rows of the Branches list, but only a branch can hold the
+    /// cursor: it moves on in the direction it was going.
+    fn keep_cursor_on_a_branch(&mut self, forward: bool) {
+        let rows = branches::rows(&self.snapshot);
+        self.cursors.branches.skip(forward, rows.len(), |row| {
+            rows.get(row).is_some_and(branches::Row::is_heading)
+        });
+    }
+
+    /// Rows the list of `panel` holds.
+    fn list_len(&self, panel: Panel) -> usize {
+        match panel {
+            Panel::Graph => self.snapshot.commits.len(),
+            Panel::Status => 0,
+            Panel::Branches => branches::rows(&self.snapshot).len(),
+            Panel::Versions => versions::row_count(&self.versions),
+            Panel::Files => self.details().map_or(0, |details| details.changes.len()),
+            Panel::Explorer => self.tree.len(),
+        }
+    }
+
+    /// Rows of its list `panel` had room for on the last frame.
+    fn list_height(&self, panel: Panel) -> usize {
+        usize::from(panels::rows_area(panel, self.regions.of(panel)).height)
+    }
+
+    /// `Enter` acts on the cursor row of the focused panel: a branch or a
+    /// version selects its commit, a file opens.
+    fn activate(&mut self) {
+        match self.focus {
+            Panel::Branches => {
+                let rows = branches::rows(&self.snapshot);
+                if let Some(branches::Row::Branch(branch)) = rows.get(self.cursors.branches.row) {
+                    let target = branch.target.clone();
+                    self.select_commit(&target);
+                }
+            }
+            Panel::Versions => {
+                let target = match self.cursors.versions.row.checked_sub(1) {
+                    None => self.snapshot.head.clone(),
+                    Some(tag) => self.versions.tags.get(tag).map(|v| v.tag.target.clone()),
+                };
+                if let Some(target) = target {
+                    self.select_commit(&target);
+                }
+            }
+            Panel::Files => {
+                let change = self
+                    .details()
+                    .and_then(|details| details.changes.get(self.cursors.files.row));
+                if let Some(path) = change.map(|change| change.path.clone()) {
+                    self.open_file(&path);
+                }
+            }
+            Panel::Explorer => {
+                let Some(line) = self.tree.get(self.cursors.explorer.row) else {
+                    return;
+                };
+                if let TreeLineKind::File { change: Some(_) } = line.kind {
+                    let path = line.path.clone();
+                    self.open_file(&path);
+                }
+            }
+            Panel::Graph | Panel::Status => {}
+        }
+    }
+
+    /// Selects `hash` in the graph, when that commit is loaded.
+    fn select_commit(&mut self, hash: &Hash) {
+        if let Some(position) = self.snapshot.index_of(hash) {
+            self.selected = position;
+        }
+    }
+
+    /// `Enter` and a click on a changed file, in Files changed or in the
+    /// Explorer, end here. The diff of `path` will open from this one place;
+    /// nothing reads diffs yet, so for now it does nothing.
+    fn open_file(&mut self, _path: &Path) {}
 
     fn open_picker(&mut self) {
         self.dragging = None;
@@ -174,10 +324,13 @@ impl<W: Workspace> App<W> {
             Ok((repository, snapshot)) => {
                 self.selected = checked_out(&snapshot);
                 self.repository = repository;
+                self.versions = snapshot.versions();
                 self.snapshot = snapshot;
                 self.scroll = 0;
                 self.details = None;
+                self.tree.clear();
                 self.picker = None;
+                self.reset_cursors();
                 self.refresh();
             }
             Err(error) => {
@@ -186,6 +339,13 @@ impl<W: Workspace> App<W> {
                 }
             }
         }
+    }
+
+    /// Puts every cursor at the top of its list, and the one of Branches on
+    /// the checked-out branch.
+    fn reset_cursors(&mut self) {
+        self.cursors = Cursors::default();
+        self.cursors.branches.row = branches::starting_row(&branches::rows(&self.snapshot));
     }
 
     /// True when `at` is on the badge or the project path of the top bar.
@@ -199,8 +359,9 @@ impl<W: Workspace> App<W> {
         &self.regions
     }
 
-    /// Dragging a border with the left button resizes the panels around it;
-    /// the wheel moves the selected commit.
+    /// Dragging a border with the left button resizes the panels around it,
+    /// a click inside a panel focuses it and picks the row under it, and the
+    /// wheel scrolls the panel under the pointer.
     pub fn mouse(&mut self, mouse: MouseEvent) {
         let at = Position::new(mouse.column, mouse.row);
         if let Some(picker) = &mut self.picker {
@@ -224,7 +385,12 @@ impl<W: Workspace> App<W> {
                 self.open_picker();
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                // A border belongs to the panels on both sides: pressing on
+                // it starts a drag and is never a click on either of them.
                 self.dragging = layout::divider_at(&self.regions, at);
+                if self.dragging.is_none() {
+                    self.click(at);
+                }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(divider) = self.dragging {
@@ -232,12 +398,74 @@ impl<W: Workspace> App<W> {
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => self.dragging = None,
-            MouseEventKind::ScrollDown => {
-                let last = self.snapshot.commits.len().saturating_sub(1);
-                self.selected = (self.selected + WHEEL_STEP).min(last);
-            }
-            MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(WHEEL_STEP),
+            MouseEventKind::ScrollDown => self.wheel(at, WHEEL_STEP),
+            MouseEventKind::ScrollUp => self.wheel(at, -WHEEL_STEP),
             _ => {}
+        }
+    }
+
+    /// A click focuses the panel under it. On a graph row it selects that
+    /// commit; on a list row it moves the cursor of that panel there.
+    fn click(&mut self, at: Position) {
+        let Some(panel) = self.regions.panel_at(at) else {
+            return;
+        };
+        self.focus = panel;
+        let rows = panels::rows_area(panel, self.regions.of(panel));
+        if !rows.contains(at) {
+            return;
+        }
+        let offset = usize::from(at.y - rows.y);
+        let len = self.list_len(panel);
+
+        if panel == Panel::Graph {
+            let commits = Cursor {
+                row: self.selected,
+                scroll: self.scroll,
+            };
+            if let Some(position) = commits.row_at(offset, len) {
+                self.selected = position;
+            }
+            return;
+        }
+        let Some(row) = self.cursors.of(panel).and_then(|c| c.row_at(offset, len)) else {
+            return;
+        };
+        let is_heading = panel == Panel::Branches
+            && branches::rows(&self.snapshot)
+                .get(row)
+                .is_some_and(branches::Row::is_heading);
+        if is_heading {
+            return;
+        }
+        if let Some(cursor) = self.cursors.of(panel) {
+            cursor.row = row;
+        }
+        // A click on a file acts on it at once, the way `Enter` does. On a
+        // branch or a version it only moves the cursor.
+        if matches!(panel, Panel::Files | Panel::Explorer) {
+            self.activate();
+        }
+    }
+
+    /// The wheel moves the selected commit while it is over the graph, and
+    /// the view of the list while it is over a panel that has one.
+    fn wheel(&mut self, at: Position, rows: isize) {
+        let Some(panel) = self.regions.panel_at(at) else {
+            return;
+        };
+        if panel == Panel::Graph {
+            let last = self.snapshot.commits.len().saturating_sub(1);
+            self.selected = self.selected.saturating_add_signed(rows).min(last);
+            return;
+        }
+
+        let (len, height) = (self.list_len(panel), self.list_height(panel));
+        if let Some(cursor) = self.cursors.of(panel) {
+            cursor.scroll_by(rows, len, height);
+        }
+        if panel == Panel::Branches {
+            self.keep_cursor_on_a_branch(rows > 0);
         }
     }
 
@@ -248,6 +476,50 @@ impl<W: Workspace> App<W> {
         }
         if let Some(commit) = self.snapshot.commits.get(self.selected) {
             self.details = Some(Details::load(&self.repository, self.selected, commit));
+            // Another commit changed other files: its list starts at the top.
+            self.cursors.files = Cursor::default();
+            self.sync_tree();
+        }
+    }
+
+    /// Lists the tree of the loaded details again, for the room the Explorer
+    /// has, and keeps the cursor on the entry it was on.
+    fn sync_tree(&mut self) {
+        let Some(details) = self
+            .details
+            .as_ref()
+            .filter(|details| details.commit == self.selected)
+        else {
+            return;
+        };
+        let room = usize::from(panels::rows_area(Panel::Explorer, self.regions.explorer).height);
+        let under_cursor = self.tree.get(self.cursors.explorer.row).cloned();
+
+        self.tree = explorer::tree(&details.tree, room);
+        let same_entry = under_cursor.and_then(|before| {
+            self.tree
+                .iter()
+                .position(|line| line.is_same_entry(&before))
+        });
+        if let Some(row) = same_entry {
+            self.cursors.explorer.row = row;
+        }
+    }
+
+    /// Keeps every cursor inside its list and inside the rows its panel
+    /// draws, now that the panels have their sizes for this frame.
+    fn fit_cursors(&mut self) {
+        self.sync_tree();
+        for panel in [
+            Panel::Branches,
+            Panel::Versions,
+            Panel::Files,
+            Panel::Explorer,
+        ] {
+            let (len, height) = (self.list_len(panel), self.list_height(panel));
+            if let Some(cursor) = self.cursors.of(panel) {
+                cursor.fit(len, height);
+            }
         }
     }
 
@@ -291,9 +563,11 @@ impl<W: Workspace> App<W> {
         } else if self.page > 0 && self.selected >= self.scroll + self.page {
             self.scroll = self.selected + 1 - self.page;
         }
+        self.fit_cursors();
 
         let focused = |panel: Panel| self.focus == panel;
         let snapshot = &self.snapshot;
+        let cursors = self.cursors;
         let details = self.details();
         let commit = snapshot
             .commits
@@ -320,18 +594,21 @@ impl<W: Workspace> App<W> {
             self.now,
             &theme,
         );
-        panels::branches::render(
+        branches::render(
             frame,
             regions.branches,
             focused(Panel::Branches),
             snapshot,
+            &branches::rows(snapshot),
+            cursors.branches,
             &theme,
         );
-        panels::versions::render(
+        versions::render(
             frame,
             regions.versions,
             focused(Panel::Versions),
-            snapshot,
+            &self.versions,
+            cursors.versions,
             self.now,
             &theme,
         );
@@ -341,6 +618,7 @@ impl<W: Workspace> App<W> {
             focused(Panel::Files),
             details,
             commit,
+            cursors.files,
             &theme,
         );
         graph::render(
@@ -352,13 +630,15 @@ impl<W: Workspace> App<W> {
             &theme,
         );
         panels::commands::render(frame, regions.commands, &theme);
-        panels::explorer::render(
+        explorer::render(
             frame,
             regions.explorer,
             focused(Panel::Explorer),
             &root_name,
             details,
+            &self.tree,
             commit,
+            cursors.explorer,
             &theme,
         );
         panels::keybar::render(frame, regions.key_bar, &theme);
@@ -383,7 +663,7 @@ fn checked_out(snapshot: &Snapshot) -> usize {
 mod tests {
     use super::*;
     use crate::app::testing::{
-        FakeRepository, FakeWorkspace, commit, hash, local, sample_repository,
+        FakeRepository, FakeWorkspace, commit, hash, local, sample_repository, tag,
     };
     use crate::domain::{ChangeKind, FileChange};
     use ratatui::Terminal;
@@ -481,6 +761,79 @@ mod tests {
             "{text:?} is not on screen:\n{}",
             rows(terminal).join("\n")
         );
+    }
+
+    /// True when the row holding `text` is drawn as the cursor row.
+    fn is_highlighted(terminal: &Terminal<TestBackend>, text: &str) -> bool {
+        let at = find(terminal, text)
+            .unwrap_or_else(|| panic!("{text:?} is not on screen:\n{}", rows(terminal).join("\n")));
+        terminal.backend().buffer()[at].bg == Theme::default().selection
+    }
+
+    /// The same, for text that also appears outside the panel drawn in `area`.
+    fn is_highlighted_in(terminal: &Terminal<TestBackend>, area: Rect, text: &str) -> bool {
+        let buffer = terminal.backend().buffer();
+        let row = (area.top()..area.bottom())
+            .find(|y| {
+                let line: String = (area.left()..area.right())
+                    .map(|x| buffer[(x, *y)].symbol())
+                    .collect();
+                line.contains(text)
+            })
+            .unwrap_or_else(|| panic!("{text:?} is not in {area:?}"));
+        buffer[(area.x + 1, row)].bg == Theme::default().selection
+    }
+
+    fn assert_hidden(terminal: &Terminal<TestBackend>, text: &str) {
+        assert!(
+            find(terminal, text).is_none(),
+            "{text:?} should not be on screen:\n{}",
+            rows(terminal).join("\n")
+        );
+    }
+
+    fn app_of(repository: FakeRepository) -> App<FakeWorkspace> {
+        App::new(FakeWorkspace::default(), repository, NOW).unwrap()
+    }
+
+    /// The sample repository with twenty more local branches, `topic-00` to
+    /// `topic-19`, listed between the local and the remote ones.
+    fn many_branches() -> FakeRepository {
+        let mut repository = repository();
+        let topics = (0..20).map(|number| local(&format!("topic-{number:02}"), "m0", false));
+        repository.branches.splice(2..2, topics);
+        repository
+    }
+
+    /// The sample repository with twenty more tags, `v1.00` to `v1.19`, on
+    /// its oldest commit.
+    fn many_tags() -> FakeRepository {
+        let mut repository = repository();
+        repository
+            .tags
+            .extend((0..20).map(|number| tag(&format!("v1.{number:02}"), "m0")));
+        repository
+    }
+
+    /// The sample repository whose checked-out commit added `file-00.txt` to
+    /// `file-59.txt` at the root.
+    fn many_files() -> FakeRepository {
+        let mut repository = repository();
+        let paths: Vec<PathBuf> = (0..60)
+            .map(|number| PathBuf::from(format!("file-{number:02}.txt")))
+            .collect();
+        let changes = paths
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                kind: ChangeKind::Added,
+                added_lines: 1,
+                deleted_lines: 0,
+            })
+            .collect();
+        repository.files.insert(hash("d2"), paths);
+        repository.changes.insert(hash("d2"), changes);
+        repository
     }
 
     #[test]
@@ -632,6 +985,364 @@ mod tests {
         assert_eq!(app.selected(), 4);
         app.mouse(mouse(MouseEventKind::ScrollUp, 60, 10));
         assert_eq!(app.selected(), 1);
+    }
+
+    #[test]
+    fn movement_keys_move_the_cursor_of_the_focused_panel_and_not_the_commit() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Branches));
+        assert!(is_highlighted(&draw(&mut app), "● * develop"));
+
+        app.update(Action::SelectNext);
+        assert!(is_highlighted(&draw(&mut app), "● main"));
+
+        // The REMOTE heading is not a branch: the cursor steps over it.
+        app.update(Action::SelectNext);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "● origin/develop"));
+        assert!(!is_highlighted(&terminal, "REMOTE"));
+
+        app.update(Action::SelectPrevious);
+        assert!(is_highlighted(&draw(&mut app), "● main"));
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn status_has_nothing_to_move() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Status));
+
+        app.update(Action::SelectNext);
+        app.update(Action::PageDown);
+        app.update(Action::SelectLast);
+
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn branches_scroll_to_keep_the_cursor_in_view() {
+        let mut app = app_of(many_branches());
+        app.update(Action::Focus(Panel::Branches));
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "● topic-00");
+        assert_hidden(&terminal, "● origin/main");
+        assert_hidden(&terminal, " more");
+
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "● origin/main"));
+        assert_hidden(&terminal, "● * develop");
+
+        app.update(Action::SelectFirst);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "● * develop"));
+        assert_shown(&terminal, "LOCAL");
+    }
+
+    #[test]
+    fn versions_scroll_to_keep_the_cursor_in_view() {
+        let mut app = app_of(many_tags());
+        app.update(Action::Focus(Panel::Versions));
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "* unreleased"));
+        assert_hidden(&terminal, " more");
+
+        // The panel shows four rows: one page down is the fifth version row.
+        app.update(Action::PageDown);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted_in(
+            &terminal,
+            app.regions().versions,
+            "v1.18"
+        ));
+
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted_in(
+            &terminal,
+            app.regions().versions,
+            "v1.00"
+        ));
+        assert_hidden(&terminal, "* unreleased");
+    }
+
+    #[test]
+    fn files_scroll_to_keep_the_cursor_in_view() {
+        let mut app = app_of(many_files());
+        app.update(Action::Focus(Panel::Files));
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "A file-00.txt"));
+        assert_hidden(&terminal, " more");
+
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "A file-59.txt"));
+        assert_hidden(&terminal, "A file-00.txt");
+
+        // Thirteen rows fit: one page up from the last file.
+        app.update(Action::PageUp);
+        assert!(is_highlighted(&draw(&mut app), "A file-46.txt"));
+    }
+
+    #[test]
+    fn explorer_scrolls_below_its_heading_to_keep_the_cursor_in_view() {
+        let mut app = app_of(many_files());
+        app.update(Action::Focus(Panel::Explorer));
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "├ file-00.txt"));
+        assert_hidden(&terminal, " more");
+
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "└ file-59.txt"));
+        assert_hidden(&terminal, "├ file-00.txt");
+        assert_shown(&terminal, "60 changed in d2");
+    }
+
+    #[test]
+    fn files_cursor_returns_to_the_top_for_another_commit() {
+        let mut repository = many_files();
+        repository
+            .changes
+            .insert(hash("d1"), repository.changes[&hash("d2")].clone());
+        let mut app = app_of(repository);
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::SelectLast);
+
+        app.update(Action::Focus(Panel::Graph));
+        app.update(Action::SelectNext);
+        app.refresh();
+        app.update(Action::Focus(Panel::Files));
+
+        assert!(is_highlighted(&draw(&mut app), "A file-00.txt"));
+    }
+
+    #[test]
+    fn cursor_shows_only_in_the_focused_panel_and_the_current_rows_stay_marked() {
+        let mut app = app();
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "● * develop"));
+        assert!(is_highlighted(&terminal, "* unreleased"));
+        assert!(!is_highlighted(&terminal, "M lane.rs"));
+        assert!(!is_highlighted(&terminal, "├ ▸ docs/"));
+
+        app.update(Action::Focus(Panel::Files));
+        assert!(is_highlighted(&draw(&mut app), "M lane.rs"));
+
+        // A cursor left on another branch does not pass for the current one.
+        app.update(Action::Focus(Panel::Branches));
+        app.update(Action::SelectNext);
+        app.update(Action::Focus(Panel::Graph));
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "● * develop"));
+        assert!(!is_highlighted(&terminal, "● main"));
+    }
+
+    #[test]
+    fn wheel_scrolls_the_panel_under_the_pointer() {
+        let mut app = app_of(many_branches());
+        let terminal = draw(&mut app);
+        let branches = find(&terminal, "● topic-00").unwrap();
+        let status = find(&terminal, "branch  develop").unwrap();
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, branches.x, branches.y));
+        assert_hidden(&terminal, "● topic-09");
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "● * develop");
+        assert_shown(&terminal, "● topic-09");
+        assert_eq!(app.selected(), 0);
+        assert_eq!(app.focus(), Panel::Graph);
+
+        app.mouse(mouse(MouseEventKind::ScrollUp, branches.x, branches.y));
+        assert_shown(&draw(&mut app), "● * develop");
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, status.x, status.y));
+        assert_eq!(app.selected(), 0, "Status has nothing to scroll");
+    }
+
+    #[test]
+    fn clicking_inside_a_panel_focuses_it() {
+        let mut app = app();
+        let terminal = draw(&mut app);
+
+        for (text, panel) in [
+            ("branch  develop", Panel::Status),
+            ("REMOTE", Panel::Branches),
+            ("+2 since v0.2.0", Panel::Versions),
+            ("+4 -1", Panel::Files),
+            ("MESSAGE", Panel::Graph),
+            ("1 changed in d2", Panel::Explorer),
+        ] {
+            let at = find(&terminal, text).unwrap();
+            left_click(&mut app, at.x, at.y);
+            assert_eq!(app.focus(), panel, "{text}");
+        }
+
+        // The Commands menu and the bars are not panels.
+        let commands = find(&terminal, "checkout").unwrap();
+        left_click(&mut app, commands.x, commands.y);
+        left_click(&mut app, 100, 39);
+        assert_eq!(app.focus(), Panel::Explorer);
+    }
+
+    #[test]
+    fn clicking_a_graph_row_selects_that_commit() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Files));
+        let row = find(&draw(&mut app), "commit m2").unwrap();
+
+        left_click(&mut app, row.x, row.y);
+
+        assert_eq!(app.selected(), 2);
+        assert_eq!(app.focus(), Panel::Graph);
+
+        // The headings and the position line are not commits.
+        let terminal = draw(&mut app);
+        for text in ["MESSAGE", "3 of 5"] {
+            let at = find(&terminal, text).unwrap();
+            left_click(&mut app, at.x, at.y);
+            assert_eq!(app.selected(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn clicking_a_list_row_moves_the_cursor_of_that_panel_there() {
+        let mut app = app();
+        let terminal = draw(&mut app);
+
+        let branch = find(&terminal, "● origin/main").unwrap();
+        left_click(&mut app, branch.x, branch.y);
+        assert_eq!(app.focus(), Panel::Branches);
+        assert!(is_highlighted(&draw(&mut app), "● origin/main"));
+
+        // A heading is not a branch: the cursor stays where it was.
+        let heading = find(&terminal, "LOCAL").unwrap();
+        left_click(&mut app, heading.x, heading.y);
+        assert!(is_highlighted(&draw(&mut app), "● origin/main"));
+
+        let version = find(&terminal, "m1 · 2h").unwrap();
+        left_click(&mut app, version.x, version.y);
+        assert_eq!(app.focus(), Panel::Versions);
+        let drawn = draw(&mut app);
+        assert!(is_highlighted_in(&drawn, app.regions().versions, "v0.1.0"));
+
+        let file = find(&terminal, "│ └ main.rs").unwrap();
+        left_click(&mut app, file.x, file.y);
+        assert_eq!(app.focus(), Panel::Explorer);
+        assert!(is_highlighted(&draw(&mut app), "│ └ main.rs"));
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn clicking_a_scrolled_list_counts_the_rows_from_the_top_of_the_view() {
+        let mut app = app_of(many_files());
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::SelectLast);
+        let row = find(&draw(&mut app), "A file-50.txt").unwrap();
+
+        left_click(&mut app, row.x, row.y);
+
+        assert!(is_highlighted(&draw(&mut app), "A file-50.txt"));
+    }
+
+    #[test]
+    fn pressing_on_a_border_drags_it_and_focuses_nothing() {
+        let mut app = app();
+        draw(&mut app);
+        let border = app.regions().graph.right() - 1;
+
+        left_click(&mut app, border, 10);
+        // The far side of the same border belongs to the Explorer.
+        left_click(&mut app, border + 1, 10);
+
+        assert_eq!(app.focus(), Panel::Graph);
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn enter_on_a_branch_selects_its_commit_in_the_graph() {
+        let mut repository = repository();
+        // A branch whose commit is older than what was loaded.
+        repository.branches.insert(2, local("old", "gone", false));
+        let mut app = app_of(repository);
+        app.update(Action::Focus(Panel::Branches));
+
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+        assert_eq!(app.selected(), 2, "main is on m2");
+        assert_eq!(app.focus(), Panel::Branches);
+
+        app.update(Action::SelectNext);
+        app.update(Action::Confirm);
+        assert_eq!(app.selected(), 2, "the commit of `old` is not loaded");
+        assert_shown(&draw(&mut app), "3 of 5");
+    }
+
+    #[test]
+    fn enter_on_a_version_selects_its_commit_in_the_graph() {
+        let mut app = app();
+        app.update(Action::Focus(Panel::Versions));
+
+        app.update(Action::SelectLast);
+        app.update(Action::Confirm);
+        assert_eq!(app.selected(), 3, "v0.1.0 is on m1");
+
+        // The first row is where the checked-out commit stands.
+        app.update(Action::SelectFirst);
+        app.update(Action::Confirm);
+        assert_eq!(app.selected(), 0);
+    }
+
+    #[test]
+    fn enter_on_a_file_does_nothing_yet() {
+        let mut app = app();
+
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::Confirm);
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::SelectLast);
+        app.update(Action::Confirm);
+        let terminal = draw(&mut app);
+
+        assert!(is_highlighted(&terminal, "└ README.md"));
+        assert_eq!(app.selected(), 0);
+        assert!(app.is_running());
+        assert_shown(&terminal, "[4] Files changed · d2");
+    }
+
+    #[test]
+    fn enter_does_nothing_in_an_empty_repository() {
+        let mut app = app_of(FakeRepository::default());
+
+        for panel in Panel::ALL {
+            app.update(Action::Focus(panel));
+            app.update(Action::SelectNext);
+            app.update(Action::SelectLast);
+            app.update(Action::PageUp);
+            app.update(Action::Confirm);
+        }
+        left_click(&mut app, 10, 10);
+        app.mouse(mouse(MouseEventKind::ScrollDown, 10, 10));
+
+        assert_eq!(app.selected(), 0);
+        assert_shown(&draw(&mut app), "no branches yet");
+    }
+
+    #[test]
+    fn clicks_and_the_wheel_stay_on_the_list_of_projects_while_it_is_open() {
+        let mut app = app();
+        let explorer = find(&draw(&mut app), "│ └ main.rs").unwrap();
+        app.update(Action::OpenProjects);
+        draw(&mut app);
+
+        app.mouse(mouse(MouseEventKind::ScrollDown, explorer.x, explorer.y));
+        left_click(&mut app, explorer.x, explorer.y);
+
+        assert!(!app.is_choosing_project(), "a click outside closes it");
+        assert_eq!(app.focus(), Panel::Graph);
+        assert_eq!(app.selected(), 0);
+        app.update(Action::Focus(Panel::Explorer));
+        assert!(is_highlighted(&draw(&mut app), "├ ▸ docs/"));
     }
 
     #[test]

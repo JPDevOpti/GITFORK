@@ -2,52 +2,55 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 
-use super::{Panel, bordered, clamp, spread};
+use super::{Panel, bordered, draw_rows, rows_area, spread};
+use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::details::Details;
 use crate::adapters::tui::theme::Theme;
 use crate::domain::{ChangeKind, FileChange};
 
 /// Files changed by the commit selected in the graph. `commit` is its
-/// abbreviated hash, shown in the title.
+/// abbreviated hash, shown in the title. The cursor row is drawn across the
+/// panel while the panel is focused.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     focused: bool,
     details: Option<&Details>,
     commit: &str,
+    cursor: Cursor,
     theme: &Theme,
 ) {
     let title = format!("{} · {commit}", Panel::Files.title());
-    let block = bordered(title, focused, theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    frame.render_widget(bordered(title, focused, theme), area);
+    let list = rows_area(Panel::Files, area);
 
     let dim = Style::new().fg(theme.dim);
-    let width = usize::from(inner.width);
-    let lines = match details {
-        None => vec![Line::styled("loading…", dim)],
+    let width = usize::from(list.width);
+    let message = match details {
+        None => Line::styled("loading…", dim),
         Some(Details {
             error: Some(error), ..
-        }) => {
-            vec![Line::styled(error.clone(), Style::new().fg(theme.deleted))]
+        }) => Line::styled(error.clone(), Style::new().fg(theme.deleted)),
+        Some(details) if details.changes.is_empty() => Line::styled("no file changes", dim),
+        Some(details) => {
+            draw_rows(
+                frame,
+                list,
+                (details.changes.len(), cursor.scroll),
+                focused.then_some(cursor.row),
+                theme,
+                |row| change_line(&details.changes[row], width, theme),
+            );
+            return;
         }
-        Some(details) if details.changes.is_empty() => vec![Line::styled("no file changes", dim)],
-        Some(details) => details
-            .changes
-            .iter()
-            .map(|change| row(change, width, theme))
-            .collect(),
     };
-
-    let lines = clamp(lines, usize::from(inner.height), theme);
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(message, list);
 }
 
 /// `M file.rs dir/      +12 -3`: the file name comes first so long paths
 /// stay recognizable when the directory is cut.
-fn row<'a>(change: &FileChange, width: usize, theme: &Theme) -> Line<'a> {
+fn change_line<'a>(change: &FileChange, width: usize, theme: &Theme) -> Line<'a> {
     let name = change
         .path
         .file_name()

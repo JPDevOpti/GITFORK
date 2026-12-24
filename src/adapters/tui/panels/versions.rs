@@ -2,32 +2,52 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 
-use super::{Panel, bordered, clamp, short, spread};
+use super::{Panel, bordered, draw_rows, rows_area, short, spread};
+use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::theme::Theme;
-use crate::app::{Current, Snapshot, age};
+use crate::app::{Current, Version, Versions, age};
+
+/// Rows the panel lists: where the checked-out commit stands, then one row
+/// per tag.
+pub fn row_count(versions: &Versions) -> usize {
+    1 + versions.tags.len()
+}
 
 /// Tags of the project and where the checked-out commit stands among them.
+/// The band across the panel is the cursor while the panel is focused, and
+/// the first row otherwise.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     focused: bool,
-    snapshot: &Snapshot,
+    versions: &Versions,
+    cursor: Cursor,
     now: i64,
     theme: &Theme,
 ) {
-    let block = bordered(Panel::Versions.title(), focused, theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    frame.render_widget(bordered(Panel::Versions.title(), focused, theme), area);
+    let list = rows_area(Panel::Versions, area);
+    let width = usize::from(list.width);
 
-    let width = usize::from(inner.width);
+    let highlighted = if focused { cursor.row } else { 0 };
+    draw_rows(
+        frame,
+        list,
+        (row_count(versions), cursor.scroll),
+        Some(highlighted),
+        theme,
+        |row| match row.checked_sub(1) {
+            None => current_line(&versions.current, width, theme),
+            Some(tag) => tag_line(&versions.tags[tag], width, now, theme),
+        },
+    );
+}
+
+fn current_line<'a>(current: &Current, width: usize, theme: &Theme) -> Line<'a> {
     let dim = Style::new().fg(theme.dim);
-    let version = Style::new().fg(theme.highlight);
     let bold = Style::new().add_modifier(Modifier::BOLD);
-    let versions = snapshot.versions();
-
-    let current = match &versions.current {
+    match current {
         Current::Unknown => Line::styled("no commits yet", dim),
         Current::Released(name) => spread(
             vec![Span::styled(format!("* {name}"), bold)],
@@ -41,26 +61,24 @@ pub fn render(
             };
             spread(
                 vec![Span::styled("* unreleased", bold)],
-                vec![Span::styled(note, version)],
+                vec![Span::styled(note, Style::new().fg(theme.highlight))],
                 width,
             )
         }
     }
-    .style(Style::new().bg(theme.selection));
+}
 
-    let mut lines = vec![current];
-    lines.extend(versions.tags.iter().map(|listed| {
-        let when = match listed.timestamp {
-            Some(timestamp) => format!("{} · {}", short(&listed.tag.target), age(now, timestamp)),
-            None => short(&listed.tag.target).to_owned(),
-        };
-        spread(
-            vec![Span::styled(listed.tag.name.clone(), version)],
-            vec![Span::styled(when, dim)],
-            width,
-        )
-    }));
-
-    let lines = clamp(lines, usize::from(inner.height), theme);
-    frame.render_widget(Paragraph::new(lines), inner);
+fn tag_line<'a>(listed: &Version, width: usize, now: i64, theme: &Theme) -> Line<'a> {
+    let when = match listed.timestamp {
+        Some(timestamp) => format!("{} · {}", short(&listed.tag.target), age(now, timestamp)),
+        None => short(&listed.tag.target).to_owned(),
+    };
+    spread(
+        vec![Span::styled(
+            listed.tag.name.clone(),
+            Style::new().fg(theme.highlight),
+        )],
+        vec![Span::styled(when, Style::new().fg(theme.dim))],
+        width,
+    )
 }

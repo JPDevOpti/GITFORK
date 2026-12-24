@@ -10,6 +10,8 @@ pub mod status;
 pub mod topbar;
 pub mod versions;
 
+use ratatui::Frame;
+use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
@@ -137,18 +139,41 @@ pub fn spread<'a>(left: Vec<Span<'a>>, right: Vec<Span<'a>>, width: usize) -> Li
     Line::from(spans)
 }
 
-/// Keeps `lines` within `height` rows, replacing what does not fit with a
-/// final `+N more` row.
-pub fn clamp<'a>(mut lines: Vec<Line<'a>>, height: usize, theme: &Theme) -> Vec<Line<'a>> {
-    if lines.len() > height && height > 0 {
-        let hidden = lines.len() - (height - 1);
-        lines.truncate(height - 1);
-        lines.push(Line::styled(
-            format!("+{hidden} more"),
-            Style::new().fg(theme.dim),
-        ));
+/// Where `panel` lists its rows inside `area`: within the border, below the
+/// headings and above the footer of the panels that have them. Drawing and
+/// mouse clicks both go by this rectangle.
+pub fn rows_area(panel: Panel, area: Rect) -> Rect {
+    let inner = area.inner(Margin::new(1, 1));
+    let (above, below) = match panel {
+        Panel::Graph => (1, 1),
+        Panel::Explorer => (1, 0),
+        Panel::Status | Panel::Branches | Panel::Versions | Panel::Files => (0, 0),
+    };
+    Rect {
+        y: inner.y + above.min(inner.height),
+        height: inner.height.saturating_sub(above + below),
+        ..inner
     }
-    lines
+}
+
+/// Draws the rows of a list of `len` rows that fit in `area`, starting at
+/// `scroll`. `line` builds one row; `highlighted` is drawn across the panel.
+pub fn draw_rows<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    (len, scroll): (usize, usize),
+    highlighted: Option<usize>,
+    theme: &Theme,
+    line: impl Fn(usize) -> Line<'a>,
+) {
+    let end = (scroll + usize::from(area.height)).min(len);
+    for (offset, row) in (scroll..end).enumerate() {
+        let rect = Rect::new(area.x, area.y + offset as u16, area.width, 1);
+        if highlighted == Some(row) {
+            frame.render_widget(Block::new().style(Style::new().bg(theme.selection)), rect);
+        }
+        frame.render_widget(line(row), rect);
+    }
 }
 
 #[cfg(test)]
@@ -198,19 +223,15 @@ mod tests {
     }
 
     #[test]
-    fn clamp_replaces_the_overflow_with_a_count() {
-        let theme = Theme::default();
-        let lines = |count: usize| {
-            (0..count)
-                .map(|i| Line::raw(i.to_string()))
-                .collect::<Vec<_>>()
-        };
+    fn rows_area_leaves_out_the_border_the_headings_and_the_footer() {
+        let area = Rect::new(10, 5, 40, 12);
 
-        let clamped = clamp(lines(5), 3, &theme);
-
-        assert_eq!(clamped.len(), 3);
-        assert_eq!(clamped[2].spans[0].content, "+3 more");
-        assert_eq!(clamp(lines(3), 3, &theme).len(), 3);
+        assert_eq!(rows_area(Panel::Branches, area), Rect::new(11, 6, 38, 10));
+        assert_eq!(rows_area(Panel::Explorer, area), Rect::new(11, 7, 38, 9));
+        assert_eq!(rows_area(Panel::Graph, area), Rect::new(11, 7, 38, 8));
+        // Too small for anything but the border.
+        assert_eq!(rows_area(Panel::Graph, Rect::new(0, 0, 40, 2)).height, 0);
+        assert_eq!(rows_area(Panel::Explorer, Rect::new(0, 0, 40, 3)).height, 0);
     }
 
     #[test]

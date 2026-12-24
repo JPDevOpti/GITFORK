@@ -1,11 +1,13 @@
+use std::path::{Path, PathBuf};
+
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 
 use super::files::letter;
-use super::{Panel, bordered, clamp, spread};
+use super::{Panel, bordered, draw_rows, rows_area, spread};
+use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::details::Details;
 use crate::adapters::tui::theme::Theme;
 use crate::app::changed_files;
@@ -17,7 +19,19 @@ pub struct TreeLine {
     /// Connectors drawn before the name, such as `│  ├─ `.
     pub guides: String,
     pub name: String,
+    /// Path of the entry from the root of the project. The row of the
+    /// unchanged files carries the path of the directory that holds them.
+    pub path: PathBuf,
     pub kind: TreeLineKind,
+}
+
+impl TreeLine {
+    /// True when both rows stand for the same entry of the project, however
+    /// each of them is drawn.
+    pub fn is_same_entry(&self, other: &TreeLine) -> bool {
+        let is_fold = |line: &TreeLine| line.kind == TreeLineKind::Unchanged;
+        self.path == other.path && is_fold(self) == is_fold(other)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,11 +56,28 @@ pub enum TreeLineKind {
 /// one row, for projects too large to list in full.
 pub fn tree_lines(entries: &[TreeEntry], compact: bool) -> Vec<TreeLine> {
     let mut lines = Vec::new();
-    walk(entries, "", compact, &mut lines);
+    walk(entries, "", Path::new(""), compact, &mut lines);
     lines
 }
 
-fn walk(entries: &[TreeEntry], prefix: &str, compact: bool, lines: &mut Vec<TreeLine>) {
+/// The rows the Explorer lists when `room` of them fit on screen: the whole
+/// tree, or the compact one when the whole tree would need scrolling.
+pub fn tree(entries: &[TreeEntry], room: usize) -> Vec<TreeLine> {
+    let whole = tree_lines(entries, false);
+    if whole.len() > room {
+        tree_lines(entries, true)
+    } else {
+        whole
+    }
+}
+
+fn walk(
+    entries: &[TreeEntry],
+    prefix: &str,
+    directory: &Path,
+    compact: bool,
+    lines: &mut Vec<TreeLine>,
+) {
     let unchanged = |entry: &&TreeEntry| matches!(entry.kind, TreeEntryKind::File { change: None });
     let folded = if compact {
         entries.iter().filter(unchanged).count()
@@ -61,11 +92,13 @@ fn walk(entries: &[TreeEntry], prefix: &str, compact: bool, lines: &mut Vec<Tree
     for (position, entry) in listed.iter().enumerate() {
         let last = position + 1 == listed.len() && folded == 0;
         let guides = format!("{prefix}{}", if last { "└ " } else { "├ " });
+        let path = directory.join(&entry.name);
 
         match &entry.kind {
             TreeEntryKind::File { change } => lines.push(TreeLine {
                 guides,
                 name: entry.name.clone(),
+                path,
                 kind: TreeLineKind::File { change: *change },
             }),
             TreeEntryKind::Directory { children } => {
@@ -74,11 +107,12 @@ fn walk(entries: &[TreeEntry], prefix: &str, compact: bool, lines: &mut Vec<Tree
                 lines.push(TreeLine {
                     guides,
                     name: format!("{}/", entry.name),
+                    path: path.clone(),
                     kind: TreeLineKind::Directory { expanded, changed },
                 });
                 if expanded {
                     let below = format!("{prefix}{}", if last { "  " } else { "│ " });
-                    walk(children, &below, compact, lines);
+                    walk(children, &below, &path, compact, lines);
                 }
             }
         }
@@ -89,31 +123,37 @@ fn walk(entries: &[TreeEntry], prefix: &str, compact: bool, lines: &mut Vec<Tree
         lines.push(TreeLine {
             guides: format!("{prefix}└ "),
             name: format!("{folded} unchanged {files}"),
+            path: directory.to_path_buf(),
             kind: TreeLineKind::Unchanged,
         });
     }
 }
 
 /// Project file tree with the files changed by the selected commit marked.
+/// `tree` holds the rows to list below the heading; the cursor row is drawn
+/// across the panel while the panel is focused.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     focused: bool,
     root_name: &str,
     details: Option<&Details>,
+    tree: &[TreeLine],
     commit: &str,
+    cursor: Cursor,
     theme: &Theme,
 ) {
-    let block = bordered(Panel::Explorer.title(), focused, theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    frame.render_widget(bordered(Panel::Explorer.title(), focused, theme), area);
+    let inner = area.inner(Margin::new(1, 1));
+    let list = rows_area(Panel::Explorer, area);
 
     let dim = Style::new().fg(theme.dim);
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let width = usize::from(inner.width);
 
     let changed = details.map_or(0, |details| details.changes.len());
-    let mut lines = vec![spread(
+    let heading = spread(
         vec![Span::styled(format!("{root_name}/"), bold)],
         vec![
             Span::styled(
@@ -123,33 +163,31 @@ pub fn render(
             Span::styled(format!(" in {commit}"), dim),
         ],
         width,
-    )];
+    );
+    frame.render_widget(heading, inner);
 
     match details {
-        None => lines.push(Line::styled("loading…", dim)),
+        None => frame.render_widget(Line::styled("loading…", dim), list),
         Some(Details {
             error: Some(error), ..
-        }) => {
-            lines.push(Line::styled(error.clone(), Style::new().fg(theme.deleted)));
-        }
-        Some(details) => {
-            // The heading takes one row; fold unchanged files if the full tree
-            // would not fit below it.
-            let room = usize::from(inner.height).saturating_sub(1);
-            let mut tree = tree_lines(&details.tree, false);
-            if tree.len() > room {
-                tree = tree_lines(&details.tree, true);
-            }
-            lines.extend(tree.into_iter().map(|line| row(line, width, theme)));
-        }
+        }) => frame.render_widget(
+            Line::styled(error.clone(), Style::new().fg(theme.deleted)),
+            list,
+        ),
+        Some(_) => draw_rows(
+            frame,
+            list,
+            (tree.len(), cursor.scroll),
+            focused.then_some(cursor.row),
+            theme,
+            |row| tree_line(&tree[row], width, theme),
+        ),
     }
-
-    let lines = clamp(lines, usize::from(inner.height), theme);
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn row<'a>(line: TreeLine, width: usize, theme: &Theme) -> Line<'a> {
-    let guides = Span::styled(line.guides, Style::new().fg(theme.border));
+fn tree_line<'a>(line: &TreeLine, width: usize, theme: &Theme) -> Line<'a> {
+    let guides = Span::styled(line.guides.clone(), Style::new().fg(theme.border));
+    let name = line.name.clone();
     let bold = Style::new().add_modifier(Modifier::BOLD);
 
     match line.kind {
@@ -166,7 +204,7 @@ fn row<'a>(line: TreeLine, width: usize, theme: &Theme) -> Line<'a> {
                 vec![
                     guides,
                     Span::styled(marker, Style::new().fg(theme.accent)),
-                    Span::styled(line.name, bold),
+                    Span::styled(name, bold),
                 ],
                 note,
                 width,
@@ -176,7 +214,7 @@ fn row<'a>(line: TreeLine, width: usize, theme: &Theme) -> Line<'a> {
             vec![
                 guides,
                 Span::styled(
-                    line.name,
+                    name,
                     Style::new().fg(theme.dim).add_modifier(Modifier::ITALIC),
                 ),
             ],
@@ -184,22 +222,22 @@ fn row<'a>(line: TreeLine, width: usize, theme: &Theme) -> Line<'a> {
             width,
         ),
         TreeLineKind::File { change: None } => spread(
-            vec![guides, Span::styled(line.name, Style::new().fg(theme.dim))],
+            vec![guides, Span::styled(name, Style::new().fg(theme.dim))],
             Vec::new(),
             width,
         ),
         TreeLineKind::File { change: Some(kind) } => {
             let color = theme.change(kind);
-            let mut name = Style::new().fg(color).add_modifier(Modifier::BOLD);
+            let mut marked = Style::new().fg(color).add_modifier(Modifier::BOLD);
             if kind == ChangeKind::Deleted {
-                name = name.add_modifier(Modifier::CROSSED_OUT);
+                marked = marked.add_modifier(Modifier::CROSSED_OUT);
             }
             let badge = Style::new()
                 .fg(theme.on_color)
                 .bg(color)
                 .add_modifier(Modifier::BOLD);
             spread(
-                vec![guides, Span::styled(line.name, name)],
+                vec![guides, Span::styled(name, marked)],
                 vec![Span::styled(format!(" {} ", letter(kind)), badge)],
                 width,
             )
