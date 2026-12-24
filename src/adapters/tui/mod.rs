@@ -1,0 +1,11 @@
+//! Terminal interface built on Ratatui.
+//!
+//! `app` holds state and reacts to actions; everything under `panels` is a
+//! pure function that draws one region of the screen.
+
+pub mod app;
+pub mod keymap;
+pub mod panels;
+pub mod theme;
+
+pub use app::App;

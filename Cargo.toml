@@ -1,0 +1,12 @@
+[package]
+name = "gitfork"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Terminal UI that maps a git repository as a branch graph"
+
+[dependencies]
+ratatui = "0.30.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
