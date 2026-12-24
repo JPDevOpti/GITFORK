@@ -33,6 +33,13 @@ pub const COMMIT_LIMIT: usize = 5000;
 /// happens.
 pub const IDLE_CHECK: Duration = Duration::from_secs(2);
 
+/// A check that takes longer than this is slow: a large working tree, a
+/// cold disk. Slow checks are spaced out so that gitfork does not keep the
+/// machine busy just by being open.
+const SLOW_CHECK: Duration = Duration::from_millis(200);
+/// How many times the duration of a slow check the wait after it lasts.
+const BACK_OFF: u32 = 10;
+
 /// Rows one notch of the mouse wheel moves.
 const WHEEL_STEP: isize = 3;
 /// Screen assumed until the first frame is drawn.
@@ -82,8 +89,9 @@ pub struct App<W: Workspace> {
     now: i64,
     /// The first `tick` and what `now` was then; `now` advances from there.
     clock: Option<(Instant, i64)>,
-    /// When the repository was last checked for changes.
-    checked_at: Option<Instant>,
+    /// When the repository is checked for changes next; `None` until the
+    /// first check.
+    next_check: Option<Instant>,
     /// Why the last reload failed. What was shown before it stays on screen.
     notice: Option<String>,
     /// Row of the graph that is selected and first row it draws. A row is a
@@ -137,7 +145,7 @@ impl<W: Workspace> App<W> {
             limit: COMMIT_LIMIT,
             now,
             clock: None,
-            checked_at: None,
+            next_check: None,
             notice: None,
             scroll: 0,
             page: 1,
@@ -731,28 +739,38 @@ impl<W: Workspace> App<W> {
     /// the clock commit ages are measured against and, every `IDLE_CHECK`,
     /// reads the repository again if it no longer matches what is shown.
     pub fn tick(&mut self, now: Instant) {
+        self.tick_measured(now, Instant::now);
+    }
+
+    /// `tick`, reading from `clock` how long the check of the repository
+    /// takes: once before it and once after. The time it takes decides when
+    /// the next check is due.
+    fn tick_measured(&mut self, now: Instant, mut clock: impl FnMut() -> Instant) {
         let (started, then) = *self.clock.get_or_insert((now, self.now));
         self.now = then + now.saturating_duration_since(started).as_secs() as i64;
 
-        let checked_recently = self
-            .checked_at
-            .is_some_and(|at| now.saturating_duration_since(at) < IDLE_CHECK);
-        if checked_recently {
+        if self.next_check.is_some_and(|due| now < due) {
             return;
         }
-        self.checked_at = Some(now);
-        if self.has_changed() {
+        let begun = clock();
+        let changed = self.has_changed();
+        let took = clock().saturating_duration_since(begun);
+        self.next_check = Some(now + pause_after(took));
+        if changed {
             self.reload();
         }
     }
 
     /// True when the repository no longer matches what is shown. Whatever
-    /// should bring a reload on its own is one more condition here.
+    /// should bring a reload on its own is one more condition here. The
+    /// working tree comes last: it is the one that starts `git` and walks
+    /// the files.
     fn has_changed(&self) -> bool {
         let differs = || -> Result<bool, RepositoryError> {
             Ok(self.repository.head_commit()? != self.snapshot.head
                 || self.repository.branches()? != self.snapshot.branches
-                || self.repository.tags()? != self.snapshot.tags)
+                || self.repository.tags()? != self.snapshot.tags
+                || self.repository.working_changes()? != self.snapshot.working)
         };
         // A repository that cannot be read right now, in the middle of a
         // rebase for one, is asked again on the next check.
@@ -1054,6 +1072,17 @@ impl<W: Workspace> App<W> {
         if let Some(picker) = &mut self.picker {
             picker.render(frame, screen, self.repository.root(), &theme);
         }
+    }
+}
+
+/// How long after a check of the repository began the next one is due, when
+/// that check took `took`. After a slow check the wait is counted from its
+/// end.
+fn pause_after(took: Duration) -> Duration {
+    if took > SLOW_CHECK {
+        took + took * BACK_OFF
+    } else {
+        IDLE_CHECK
     }
 }
 
@@ -3056,6 +3085,132 @@ mod tests {
             app.tick(start + IDLE_CHECK);
             assert_shown(&draw(&mut app), shown);
         }
+    }
+
+    /// A clock for a check of the repository that takes `took`: it is read
+    /// when the check begins and when it ends.
+    fn check_taking(took: Duration) -> impl FnMut() -> Instant {
+        let begun = Instant::now();
+        let mut readings = [begun, begun + took].into_iter();
+        move || readings.next().expect("a check reads the clock twice")
+    }
+
+    #[test]
+    fn pause_after_a_check_grows_only_once_the_check_is_slow() {
+        let millis = Duration::from_millis;
+
+        assert_eq!(pause_after(millis(0)), IDLE_CHECK);
+        assert_eq!(pause_after(millis(200)), IDLE_CHECK);
+        // The check itself, then ten times as long.
+        assert_eq!(pause_after(millis(201)), millis(201 + 2010));
+        assert_eq!(pause_after(millis(1500)), millis(1500 + 15_000));
+    }
+
+    #[test]
+    fn idle_check_reloads_when_the_working_tree_changes() {
+        let mut app = app();
+        let start = Instant::now();
+        app.tick(start);
+        app.repository.working_changes = uncommitted();
+
+        app.tick(start + Duration::from_secs(1));
+        assert_hidden(&draw(&mut app), "WIP");
+        app.tick(start + IDLE_CHECK);
+        let terminal = draw(&mut app);
+        assert_shown(&terminal, "// WIP · 3 modified · 1 untracked");
+        assert_shown(&terminal, "changes 3 modified · 1 untracked");
+
+        // The same files with other contents are a change too.
+        app.update(Action::SelectFirst);
+        app.refresh();
+        assert_shown(&draw(&mut app), "+2 -1");
+        app.repository.working_changes[0].added_lines = 40;
+        app.tick(start + IDLE_CHECK * 2);
+        assert_shown(&draw(&mut app), "+40 -1");
+
+        app.repository.working_changes.clear();
+        app.tick(start + IDLE_CHECK * 3);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "WIP");
+        assert_shown(&terminal, "changes clean");
+    }
+
+    #[test]
+    fn slow_check_makes_the_next_one_wait_ten_times_as_long_as_it_took() {
+        let mut app = app();
+        let start = Instant::now();
+        let took = Duration::from_millis(300);
+        app.tick_measured(start, check_taking(took));
+        app.repository.working_changes = uncommitted();
+
+        // Two seconds would be the usual wait. This one is three seconds,
+        // counted from the end of the check.
+        let due = start + took + took * 10;
+        for early in [start + IDLE_CHECK, due - Duration::from_millis(1)] {
+            app.tick(early);
+            assert_hidden(&draw(&mut app), "WIP");
+        }
+        app.tick(due);
+        assert_shown(&draw(&mut app), "// WIP");
+    }
+
+    #[test]
+    fn check_that_is_not_slow_keeps_the_usual_wait() {
+        let mut app = app();
+        let start = Instant::now();
+        app.tick_measured(start, check_taking(Duration::from_millis(200)));
+        app.repository.working_changes = uncommitted();
+
+        app.tick(start + IDLE_CHECK - Duration::from_millis(1));
+        assert_hidden(&draw(&mut app), "WIP");
+        app.tick(start + IDLE_CHECK);
+        assert_shown(&draw(&mut app), "// WIP");
+    }
+
+    #[test]
+    fn wait_goes_back_to_the_usual_one_after_a_check_that_is_fast_again() {
+        let mut app = app();
+        let start = Instant::now();
+        app.tick_measured(start, check_taking(Duration::from_secs(1)));
+        let second = start + Duration::from_secs(11);
+        app.tick_measured(second, check_taking(Duration::from_millis(5)));
+        app.repository.working_changes = uncommitted();
+
+        app.tick(second + IDLE_CHECK - Duration::from_millis(1));
+        assert_hidden(&draw(&mut app), "WIP");
+        app.tick(second + IDLE_CHECK);
+        assert_shown(&draw(&mut app), "// WIP");
+    }
+
+    #[test]
+    fn slow_check_that_finds_a_change_still_reloads_at_once() {
+        let mut app = app();
+        let start = Instant::now();
+        app.tick(start);
+        commit_elsewhere(&mut app.repository);
+
+        app.tick_measured(start + IDLE_CHECK, check_taking(Duration::from_secs(2)));
+
+        assert_shown(&draw(&mut app), "commit d3");
+    }
+
+    #[test]
+    fn working_tree_that_cannot_be_read_is_asked_again_and_reloads_nothing() {
+        let workspace = Unreliable::default();
+        let repository = workspace.repository();
+        let mut app = App::new(workspace.clone(), repository, NOW, Sizes::default()).unwrap();
+        let start = Instant::now();
+        app.tick(start);
+
+        workspace.broken.set(true);
+        app.tick(start + IDLE_CHECK);
+        let terminal = draw(&mut app);
+        assert_hidden(&terminal, "disk gone");
+        assert_shown(&terminal, "changes clean");
+
+        workspace.broken.set(false);
+        app.tick(start + IDLE_CHECK * 2);
+        assert_shown(&draw(&mut app), "changes clean");
     }
 
     #[test]

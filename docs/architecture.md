@@ -57,7 +57,8 @@ the working tree on a row above them. The selection is a row of the graph, so
 a row and a commit are told apart in one place: `Snapshot::row_of` and
 `Snapshot::commit_at`. Nothing else adds or subtracts that row. `App::tick` is called with the current time whenever no input is
 waiting, and reloads when `has_changed` finds the repository different from
-the snapshot.
+the snapshot. It measures how long that check takes and spaces the checks out
+when it is slow, so a large working tree is not read every two seconds.
 
 ## Decisions
 

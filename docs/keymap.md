@@ -115,8 +115,14 @@ line of the graph says how many commits are loaded.
 
 gitfork also reloads by itself: while no key or mouse input is waiting it
 checks the repository every 2 seconds, and reads it again when the checked-out
-commit, the branches or the tags differ from what is shown. A commit made
-from another terminal shows up without pressing anything.
+commit, the branches, the tags or the uncommitted changes of the working tree
+differ from what is shown. A commit made from another terminal, or a file
+saved in an editor, shows up without pressing anything.
+
+Checking the working tree runs `git` and looks at the files, which takes
+longer in a large project. A check that takes more than 200 ms is not repeated
+after 2 seconds: the next one waits ten times as long as that check took.
+`Ctrl+R` and `F5` still reload at once.
 
 A reload keeps the selected commit, also when the row of the working tree
 appears or disappears above it. If that commit no longer exists, the
