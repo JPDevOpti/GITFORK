@@ -10,7 +10,7 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `G`, `End` | Go to the last row; in the graph, load the whole history first |
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
-| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it. On a changed file: open its diff |
+| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it. On an `N unchanged files` row: list those files. On a changed file: open its diff |
 | `Space` | Open or close the folder under the cursor of the Explorer; on an `N unchanged files` row, list those files |
 | `l`, `Right` | Open the folder under the cursor of the Explorer |
 | `h`, `Left` | Close the folder under the cursor of the Explorer |
