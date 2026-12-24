@@ -1088,6 +1088,18 @@ mod tests {
         fn files(&self, commit: &Hash) -> Result<Vec<PathBuf>, RepositoryError> {
             self.read(|inner| inner.files(commit))
         }
+
+        fn working_changes(&self) -> Result<Vec<FileChange>, RepositoryError> {
+            self.read(Repository::working_changes)
+        }
+
+        fn diff(
+            &self,
+            commit: Option<&Commit>,
+            path: &std::path::Path,
+        ) -> Result<String, RepositoryError> {
+            self.read(|inner| inner.diff(commit, path))
+        }
     }
 
     impl Workspace for Unreliable {
