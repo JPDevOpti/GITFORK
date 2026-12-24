@@ -4,6 +4,7 @@
 //! pure function that draws one region of the screen.
 
 pub mod app;
+pub mod details;
 pub mod keymap;
 pub mod panels;
 pub mod theme;

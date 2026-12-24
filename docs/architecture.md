@@ -28,19 +28,22 @@ repository and hands it to the interface as a `Repository`.
 
 | File | Role |
 |------|------|
-| `adapters/tui/app.rs` | Holds state; `update` is the only function that changes it |
+| `adapters/tui/app.rs` | Holds state; `update` changes it and `refresh` loads the selected commit |
+| `adapters/tui/details.rs` | Files and project tree of the selected commit |
 | `adapters/tui/keymap.rs` | Translates a key press into an `Action` |
 | `adapters/tui/panels/*.rs` | Pure `render` functions, one per screen region |
 | `adapters/tui/theme.rs` | Colors |
 
 A key press flows one way: `keymap::action_for` → `App::update` → `App::render`.
+The repository is read once into `app::Snapshot` at start; panels never touch it.
 
 ## Decisions
 
 | Topic | Decision | Why |
 |-------|----------|-----|
 | Language and UI | Rust with Ratatui | No garbage collector; only changed cells are redrawn |
-| Reading the repository | gitoxide (`gix`) behind the `Repository` port | Reads in process, with no `git` process per query; the port keeps the interface unaware of it |
+| Reading history | gitoxide (`gix`) behind the `Repository` port | Commits, branches and tags are read in process, with no `git` process |
+| Reading one commit | The system `git` (`diff-tree`, `ls-tree`) | Runs once per selected commit and already yields per-file line counts |
 | Writing (merge, rebase, push) | The system `git` | Respects the user's config, hooks and credentials |
 | Graph rendering | Box-drawing characters first, Kitty graphics later | Characters work in every terminal; pixels need protocol support |
 

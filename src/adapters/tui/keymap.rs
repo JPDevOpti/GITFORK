@@ -9,12 +9,28 @@ pub enum Action {
     Focus(Panel),
     FocusNext,
     FocusPrevious,
+    /// Move the selected commit; all of these act on the graph.
+    SelectNext,
+    SelectPrevious,
+    SelectFirst,
+    SelectLast,
+    PageDown,
+    PageUp,
 }
 
 pub fn action_for(key: &KeyEvent) -> Option<Action> {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Char('c') if control => Some(Action::Quit),
+        KeyCode::Char('d') if control => Some(Action::PageDown),
+        KeyCode::Char('u') if control => Some(Action::PageUp),
         KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('j') | KeyCode::Down => Some(Action::SelectNext),
+        KeyCode::Char('k') | KeyCode::Up => Some(Action::SelectPrevious),
+        KeyCode::Char('g') | KeyCode::Home => Some(Action::SelectFirst),
+        KeyCode::Char('G') | KeyCode::End => Some(Action::SelectLast),
+        KeyCode::PageDown => Some(Action::PageDown),
+        KeyCode::PageUp => Some(Action::PageUp),
         KeyCode::Tab => Some(Action::FocusNext),
         KeyCode::BackTab => Some(Action::FocusPrevious),
         KeyCode::Char(digit) => digit
@@ -29,47 +45,71 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
 mod tests {
     use super::*;
 
-    fn press(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
+    fn press(code: KeyCode) -> Option<Action> {
+        action_for(&KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn control(character: char) -> Option<Action> {
+        action_for(&KeyEvent::new(
+            KeyCode::Char(character),
+            KeyModifiers::CONTROL,
+        ))
     }
 
     #[test]
     fn q_and_ctrl_c_quit() {
-        assert_eq!(action_for(&press(KeyCode::Char('q'))), Some(Action::Quit));
-        assert_eq!(
-            action_for(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            Some(Action::Quit)
-        );
+        assert_eq!(press(KeyCode::Char('q')), Some(Action::Quit));
+        assert_eq!(control('c'), Some(Action::Quit));
     }
 
     #[test]
     fn plain_c_does_not_quit() {
-        assert_eq!(action_for(&press(KeyCode::Char('c'))), None);
+        assert_eq!(press(KeyCode::Char('c')), None);
     }
 
     #[test]
     fn digits_focus_the_panel_with_that_number() {
+        assert_eq!(press(KeyCode::Char('0')), Some(Action::Focus(Panel::Graph)));
         assert_eq!(
-            action_for(&press(KeyCode::Char('0'))),
-            Some(Action::Focus(Panel::Graph))
-        );
-        assert_eq!(
-            action_for(&press(KeyCode::Char('5'))),
+            press(KeyCode::Char('5')),
             Some(Action::Focus(Panel::Explorer))
         );
     }
 
     #[test]
     fn digit_without_a_panel_does_nothing() {
-        assert_eq!(action_for(&press(KeyCode::Char('6'))), None);
+        assert_eq!(press(KeyCode::Char('6')), None);
     }
 
     #[test]
     fn tab_and_shift_tab_cycle_focus() {
-        assert_eq!(action_for(&press(KeyCode::Tab)), Some(Action::FocusNext));
-        assert_eq!(
-            action_for(&press(KeyCode::BackTab)),
-            Some(Action::FocusPrevious)
-        );
+        assert_eq!(press(KeyCode::Tab), Some(Action::FocusNext));
+        assert_eq!(press(KeyCode::BackTab), Some(Action::FocusPrevious));
+    }
+
+    #[test]
+    fn vim_keys_and_arrows_move_the_selected_commit() {
+        let cases = [
+            (KeyCode::Char('j'), Action::SelectNext),
+            (KeyCode::Down, Action::SelectNext),
+            (KeyCode::Char('k'), Action::SelectPrevious),
+            (KeyCode::Up, Action::SelectPrevious),
+            (KeyCode::Char('g'), Action::SelectFirst),
+            (KeyCode::Home, Action::SelectFirst),
+            (KeyCode::Char('G'), Action::SelectLast),
+            (KeyCode::End, Action::SelectLast),
+            (KeyCode::PageDown, Action::PageDown),
+            (KeyCode::PageUp, Action::PageUp),
+        ];
+
+        for (code, action) in cases {
+            assert_eq!(press(code), Some(action), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_d_and_ctrl_u_page_through_the_graph() {
+        assert_eq!(control('d'), Some(Action::PageDown));
+        assert_eq!(control('u'), Some(Action::PageUp));
     }
 }

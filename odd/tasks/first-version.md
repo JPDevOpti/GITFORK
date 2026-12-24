@@ -19,10 +19,10 @@ Branch: `feat/first-version` (from `feat/read-repository`). Delivery strategy: a
 
 - [x] T1 (S1) inline: lane layout algorithm in `src/graph` (children-first ordering + lanes). RED: 10 failing, GREEN: 45 passing.
 - [x] T2 (S1-S4, S8) inline: `app` snapshot: load commits/branches/tags, labels per commit, versions, last push, ages. Also the port and git adapter half of T5 (`changes`, `files`, `head_commit`). RED: 18 failing, GREEN: 67 passing.
-- [ ] T3 (S1) inline: graph panel with box-drawing lanes, selection and scrolling.
-- [ ] T4 (S2-S4, S8) inline: status, branches, versions panels and top bar.
-- [ ] T5 (S5, S6) inline: commit files and project tree (port + git adapter + panels).
-- [ ] T6 (S7, S9) inline: commands menu (display only), key bar, run in a Kitty window.
+- [x] T3 (S1) inline: graph panel with box-drawing lanes, selection and scrolling. Tests alongside (no RED observed); mutation checks on corner, selection band, version text and scroll all caught.
+- [x] T4 (S2-S4, S8) inline: status, branches, versions panels and top bar. Tests alongside.
+- [x] T5 (S5, S6) inline: commit files and project tree (port + git adapter + panels). Adapter half RED/GREEN in T2; panels tested alongside.
+- [x] T6 (S7, S9) inline: commands menu (display only), key bar, run in a Kitty window. Menu shown, not connected; launched in Kitty on a real repository.
 
 Route evidence: all inline; no Writer trigger (units share the port, the snapshot and `App`, so they are not independent).
 
@@ -32,4 +32,5 @@ Route evidence: all inline; no Writer trigger (units share the port, the snapsho
 - L2 Engram mirror `odd/first-version/tasks`: pending. `mem_save` is refused in auto mode because a hook rewrites its input.
 - L4 Decision: commit details (`changes`, `files`) use the `git` binary, one process per selected commit; gix stays for the bulk reads. Reason: git already yields per-file line counts.
 - L5 Decision: "ultimo commit subido" is read as the newest commit on any remote branch (my interpretation).
+- L6 Checked against real repositories with a throwaway text dump of the screen (SYMPHONY, 404 commits); fixes: adaptive label column, compact explorer tree, clipped status line.
 - L3 Forecast: well over 400 authored lines; publishing strategy is asked only if the user wants to push.
