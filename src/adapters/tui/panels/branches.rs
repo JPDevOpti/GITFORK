@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{Panel, bordered, draw_rows, fit, rows_area};
+use super::{Panel, bordered, draw_rows, fit, rows_area, with_position};
 use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::theme::Theme;
 use crate::app::Snapshot;
@@ -65,8 +65,16 @@ pub fn render(
     cursor: Cursor,
     theme: &Theme,
 ) {
-    frame.render_widget(bordered(Panel::Branches.title(), focused, theme), area);
     let list = rows_area(Panel::Branches, area);
+    // The position counts branches: a heading is a row but not a place.
+    let is_branch = |row: &&Row| !row.is_heading();
+    let position = rows.iter().take(cursor.row).filter(is_branch).count();
+    let branches = rows.iter().filter(is_branch).count();
+    let block = bordered(Panel::Branches.title(), focused, theme);
+    frame.render_widget(
+        with_position(block, (position, branches), rows.len(), list),
+        area,
+    );
     let dim = Style::new().fg(theme.dim);
     if rows.is_empty() {
         frame.render_widget(Line::styled("no branches yet", dim), list);

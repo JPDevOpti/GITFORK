@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{Panel, bordered, draw_rows, rows_area, spread};
+use super::{Panel, bordered, draw_rows, rows_area, spread, with_position};
 use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::details::Details;
 use crate::adapters::tui::theme::Theme;
@@ -22,8 +22,10 @@ pub fn render(
     theme: &Theme,
 ) {
     let title = format!("{} · {commit}", Panel::Files.title());
-    frame.render_widget(bordered(title, focused, theme), area);
     let list = rows_area(Panel::Files, area);
+    let files = details.map_or(0, |details| details.changes.len());
+    let block = bordered(title, focused, theme);
+    frame.render_widget(with_position(block, (cursor.row, files), files, list), area);
 
     let dim = Style::new().fg(theme.dim);
     let width = usize::from(list.width);

@@ -1554,6 +1554,77 @@ mod tests {
         assert_shown(&terminal, "60 changed in d2");
     }
 
+    /// The bottom border of the panel drawn in `area`, as text.
+    fn bottom_border(terminal: &Terminal<TestBackend>, area: Rect) -> String {
+        rows(terminal)[usize::from(area.bottom() - 1)]
+            .chars()
+            .skip(usize::from(area.x))
+            .take(usize::from(area.width))
+            .collect()
+    }
+
+    #[test]
+    fn list_that_overflows_shows_the_cursor_position_on_its_bottom_border() {
+        let mut app = app_of(many_files());
+        let terminal = draw(&mut app);
+        let regions = *app.regions();
+        assert!(bottom_border(&terminal, regions.files).ends_with("─ 1/60 ╯"));
+        assert!(bottom_border(&terminal, regions.explorer).ends_with("─ 1/60 ╯"));
+
+        app.update(Action::Focus(Panel::Files));
+        app.update(Action::SelectNext);
+        app.update(Action::SelectNext);
+        let terminal = draw(&mut app);
+        assert!(bottom_border(&terminal, regions.files).ends_with("─ 3/60 ╯"));
+        assert!(bottom_border(&terminal, regions.explorer).ends_with("─ 1/60 ╯"));
+
+        app.update(Action::Focus(Panel::Explorer));
+        app.update(Action::SelectLast);
+        let terminal = draw(&mut app);
+        assert!(bottom_border(&terminal, regions.explorer).ends_with("─ 60/60 ╯"));
+    }
+
+    #[test]
+    fn position_of_the_branches_counts_branches_and_not_their_headings() {
+        let mut app = app_of(many_branches());
+        app.update(Action::Focus(Panel::Branches));
+        let terminal = draw(&mut app);
+        let branches = app.regions().branches;
+        assert!(is_highlighted(&terminal, "● * develop"));
+        assert!(bottom_border(&terminal, branches).ends_with("─ 1/24 ╯"));
+
+        // Twenty-two local branches, then the first remote one.
+        app.update(Action::SelectLast);
+        app.update(Action::SelectPrevious);
+        let terminal = draw(&mut app);
+        assert!(is_highlighted(&terminal, "● origin/develop"));
+        assert!(bottom_border(&terminal, branches).ends_with("─ 23/24 ╯"));
+    }
+
+    #[test]
+    fn position_of_the_versions_counts_every_row() {
+        let mut app = app_of(many_tags());
+        app.update(Action::Focus(Panel::Versions));
+        app.update(Action::SelectNext);
+
+        let terminal = draw(&mut app);
+
+        let border = bottom_border(&terminal, app.regions().versions);
+        assert!(border.ends_with("─ 2/23 ╯"), "{border}");
+    }
+
+    #[test]
+    fn list_that_fits_shows_no_position() {
+        let mut app = app();
+        let terminal = draw(&mut app);
+        let regions = *app.regions();
+
+        for panel in Panel::ALL {
+            let border = bottom_border(&terminal, regions.of(panel));
+            assert!(!border.contains('/'), "{panel:?}: {border}");
+        }
+    }
+
     #[test]
     fn files_cursor_returns_to_the_top_for_another_commit() {
         let mut repository = many_files();

@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::files::letter;
-use super::{Panel, bordered, draw_rows, rows_area, spread};
+use super::{Panel, bordered, draw_rows, rows_area, spread, with_position};
 use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::details::Details;
 use crate::adapters::tui::theme::Theme;
@@ -183,9 +183,13 @@ pub fn render(
     cursor: Cursor,
     theme: &Theme,
 ) {
-    frame.render_widget(bordered(Panel::Explorer.title(), focused, theme), area);
     let inner = area.inner(Margin::new(1, 1));
     let list = rows_area(Panel::Explorer, area);
+    let block = bordered(Panel::Explorer.title(), focused, theme);
+    frame.render_widget(
+        with_position(block, (cursor.row, tree.len()), tree.len(), list),
+        area,
+    );
 
     let dim = Style::new().fg(theme.dim);
     let bold = Style::new().add_modifier(Modifier::BOLD);

@@ -99,6 +99,22 @@ pub fn bordered(title: String, focused: bool, theme: &Theme) -> Block<'static> {
         .title_style(title_style)
 }
 
+/// `block` with the position of the cursor in its list on the bottom border,
+/// such as `3/27`: row `position` of `len`, counted from zero. Nothing is
+/// added when the `listed` rows the panel holds fit in `list`, where it
+/// draws them.
+pub fn with_position(
+    block: Block<'static>,
+    (position, len): (usize, usize),
+    listed: usize,
+    list: Rect,
+) -> Block<'static> {
+    if listed <= usize::from(list.height) {
+        return block;
+    }
+    block.title_bottom(Line::from(format!(" {}/{len} ", position + 1)).right_aligned())
+}
+
 /// First seven characters of a hash, the way git abbreviates it.
 pub fn short(hash: &Hash) -> &str {
     hash.0.get(..7).unwrap_or(&hash.0)
@@ -232,6 +248,18 @@ mod tests {
         // Too small for anything but the border.
         assert_eq!(rows_area(Panel::Graph, Rect::new(0, 0, 40, 2)).height, 0);
         assert_eq!(rows_area(Panel::Explorer, Rect::new(0, 0, 40, 3)).height, 0);
+    }
+
+    #[test]
+    fn position_is_added_only_to_a_list_that_does_not_fit() {
+        let list = Rect::new(1, 1, 20, 4);
+        let plain = Block::bordered();
+
+        assert_eq!(with_position(plain.clone(), (0, 4), 4, list), plain);
+        assert_eq!(
+            with_position(plain.clone(), (2, 5), 5, list),
+            plain.title_bottom(Line::from(" 3/5 ").right_aligned())
+        );
     }
 
     #[test]

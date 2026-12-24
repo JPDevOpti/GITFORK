@@ -46,6 +46,10 @@ not focused, Branches keeps the band on the checked-out branch and Versions
 on its first row, which says where the checked-out commit stands. In
 Branches the cursor steps over the `LOCAL` and `REMOTE` headings.
 
+A list that does not fit its panel shows where the cursor is on the bottom
+border of the panel, such as `3/27`. Branches counts branches, not headings.
+Nothing is shown while the whole list fits.
+
 `Enter` on a branch or a version selects its commit in the graph, when that
 commit is among the loaded ones. On the first row of Versions it selects the
 checked-out commit. On a file it does nothing yet.

@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::{Panel, bordered, draw_rows, rows_area, short, spread};
+use super::{Panel, bordered, draw_rows, rows_area, short, spread, with_position};
 use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::theme::Theme;
 use crate::app::{Current, Version, Versions, age};
@@ -26,15 +26,17 @@ pub fn render(
     now: i64,
     theme: &Theme,
 ) {
-    frame.render_widget(bordered(Panel::Versions.title(), focused, theme), area);
     let list = rows_area(Panel::Versions, area);
+    let rows = row_count(versions);
+    let block = bordered(Panel::Versions.title(), focused, theme);
+    frame.render_widget(with_position(block, (cursor.row, rows), rows, list), area);
     let width = usize::from(list.width);
 
     let highlighted = if focused { cursor.row } else { 0 };
     draw_rows(
         frame,
         list,
-        (row_count(versions), cursor.scroll),
+        (rows, cursor.scroll),
         Some(highlighted),
         theme,
         |row| match row.checked_sub(1) {
