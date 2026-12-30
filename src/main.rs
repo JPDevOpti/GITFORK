@@ -106,7 +106,8 @@ fn run(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     // Panels start with the sizes the last session ended with.
     let layout = layout_file(env::var_os("XDG_CONFIG_HOME"), env::home_dir());
     let sizes = layout.as_deref().map_or_else(Sizes::default, load_sizes);
-    let mut app = App::new(workspace, repository, now, sizes)?;
+    let mut app = App::new(workspace, repository, now, sizes)?
+        .with_terminal_symbols(terminal_draws_extra_symbols());
     let result = ratatui::run(|terminal| {
         // Mouse reporting lets borders be dragged; it is turned off again
         // before the terminal is handed back.
@@ -149,6 +150,15 @@ fn save_sizes(file: &Path, sizes: Sizes) -> io::Result<()> {
         fs::create_dir_all(directory)?;
     }
     fs::write(file, sizes.to_text())
+}
+
+/// True for the terminals known to draw the branch symbols (`U+F5D0` to
+/// `U+F60D`) and the Nerd Fonts icons themselves, whatever the font.
+fn terminal_draws_extra_symbols() -> bool {
+    matches!(
+        env::var("TERM").as_deref(),
+        Ok("xterm-kitty" | "xterm-ghostty")
+    )
 }
 
 #[cfg(test)]

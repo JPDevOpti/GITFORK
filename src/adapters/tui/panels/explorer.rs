@@ -10,7 +10,7 @@ use super::files::letter;
 use super::{Panel, bordered, draw_rows, rows_area, spread, with_position};
 use crate::adapters::tui::cursor::Cursor;
 use crate::adapters::tui::details::Details;
-use crate::adapters::tui::theme::Theme;
+use crate::adapters::tui::theme::{Theme, Tone};
 use crate::app::changed_files;
 use crate::domain::{ChangeKind, TreeEntry, TreeEntryKind};
 
@@ -140,11 +140,27 @@ impl Walk<'_> {
                 }),
                 TreeEntryKind::Directory { children } => {
                     let changed = changed_files(entry);
+                    // A folder that holds nothing but another folder shares
+                    // its row, so a long path costs one row and one level.
+                    let mut name = format!("{}/", entry.name);
+                    let (mut path, mut children) = (path, children);
+                    while let [
+                        TreeEntry {
+                            name: inner,
+                            kind: TreeEntryKind::Directory { children: below },
+                        },
+                    ] = children.as_slice()
+                    {
+                        name.push_str(inner);
+                        name.push('/');
+                        path = path.join(inner);
+                        children = below;
+                    }
                     let choice = self.folds.choice(&path);
                     let expanded = choice.unwrap_or(changed > 0);
                     self.lines.push(TreeLine {
                         guides,
-                        name: format!("{}/", entry.name),
+                        name,
                         path: path.clone(),
                         kind: TreeLineKind::Directory { expanded, changed },
                     });
@@ -181,6 +197,7 @@ pub fn render(
     tree: &[TreeLine],
     commit: &str,
     cursor: Cursor,
+    icons: bool,
     theme: &Theme,
 ) {
     let inner = area.inner(Margin::new(1, 1));
@@ -197,17 +214,29 @@ pub fn render(
 
     let changed = details.map_or(0, |details| details.changes.len());
     let heading = spread(
-        vec![Span::styled(format!("{root_name}/"), bold)],
+        vec![Span::styled(format!(" {root_name}/"), bold)],
         vec![
-            Span::styled(
-                format!("{changed} changed"),
-                Style::new().fg(theme.highlight),
-            ),
-            Span::styled(format!(" in {commit}"), dim),
+            Span::styled(changed.to_string(), Style::new().fg(theme.highlight)),
+            Span::styled(format!(" changed · {commit} "), dim),
         ],
         width,
     );
     frame.render_widget(heading, inner);
+
+    let lines: HashMap<&Path, (u32, u32)> = details
+        .map(|details| {
+            details
+                .changes
+                .iter()
+                .map(|change| {
+                    (
+                        change.path.as_path(),
+                        (change.added_lines, change.deleted_lines),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     match details {
         None => frame.render_widget(Line::styled("loading…", dim), list),
@@ -223,67 +252,151 @@ pub fn render(
             (tree.len(), cursor.scroll),
             focused.then_some(cursor.row),
             theme,
-            |row| tree_line(&tree[row], width, theme),
+            |row| {
+                let line = &tree[row];
+                let look = Look {
+                    under_cursor: focused && row == cursor.row,
+                    icons,
+                    lines: lines.get(line.path.as_path()).copied(),
+                };
+                tree_line(line, look, width, theme)
+            },
         ),
     }
 }
 
-fn tree_line<'a>(line: &TreeLine, width: usize, theme: &Theme) -> Line<'a> {
-    let guides = Span::styled(line.guides.clone(), Style::new().fg(theme.border));
+/// What a row needs besides the entry itself.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    under_cursor: bool,
+    /// Draw a folder or file type icon; needs a terminal with those symbols.
+    icons: bool,
+    /// Lines the commit added to and deleted from the file.
+    lines: Option<(u32, u32)>,
+}
+
+/// The icon of a file and its color, by extension. Code points of the Seti
+/// set of Nerd Fonts.
+fn file_icon(name: &str) -> (char, Tone) {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "py" => ('\u{e606}', Tone::Blue),
+        "rs" => ('\u{e68b}', Tone::Peach),
+        "go" => ('\u{e627}', Tone::Blue),
+        "ts" => ('\u{e628}', Tone::Blue),
+        "tsx" | "jsx" => ('\u{e625}', Tone::Blue),
+        "js" | "mjs" | "cjs" => ('\u{e60c}', Tone::Yellow),
+        "json" => ('\u{e60b}', Tone::Yellow),
+        "md" => ('\u{e609}', Tone::Blue),
+        "html" => ('\u{e60e}', Tone::Peach),
+        "css" | "scss" => ('\u{e614}', Tone::Blue),
+        "yml" | "yaml" => ('\u{e6a8}', Tone::Mauve),
+        "toml" => ('\u{e6b2}', Tone::Plain),
+        "sql" | "db" => ('\u{e64d}', Tone::Peach),
+        "sh" | "bash" | "zsh" | "fish" => ('\u{e691}', Tone::Green),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => ('\u{e60d}', Tone::Mauve),
+        "lock" => ('\u{e672}', Tone::Plain),
+        _ => ('\u{e64e}', Tone::Plain),
+    }
+}
+
+const FOLDER: char = '\u{f07b}';
+const OPEN_FOLDER: char = '\u{f07c}';
+
+fn tree_line<'a>(line: &TreeLine, look: Look, width: usize, theme: &Theme) -> Line<'a> {
+    let dim = Style::new().fg(theme.dim);
+    // One rule per level above the entry; the bar marks the cursor row.
+    let depth = (line.guides.chars().count() / 2).saturating_sub(1);
+    let bar = if look.under_cursor {
+        Span::styled("▎", Style::new().fg(theme.accent))
+    } else {
+        Span::raw(" ")
+    };
+    let rules = Span::styled("│ ".repeat(depth), Style::new().fg(theme.rule));
+    let mut left = vec![bar, rules];
     let name = line.name.clone();
-    let bold = Style::new().add_modifier(Modifier::BOLD);
 
     match line.kind {
         TreeLineKind::Directory { expanded, changed } => {
-            let marker = if expanded { "▾ " } else { "▸ " };
+            let has_changes = changed > 0;
+            let color = if has_changes { theme.folder } else { theme.dim };
+            left.push(Span::styled(if expanded { "▾ " } else { "▸ " }, dim));
+            if look.icons {
+                let icon = if expanded { OPEN_FOLDER } else { FOLDER };
+                left.push(Span::styled(format!("{icon} "), Style::new().fg(color)));
+            }
+            let mut style = Style::new().fg(color);
+            if has_changes {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            left.push(Span::styled(name, style));
             let note = match changed {
                 0 => Vec::new(),
                 _ => vec![Span::styled(
-                    format!("{changed} changed"),
+                    format!("{changed} "),
                     Style::new().fg(theme.highlight),
                 )],
             };
-            spread(
-                vec![
-                    guides,
-                    Span::styled(marker, Style::new().fg(theme.accent)),
-                    Span::styled(name, bold),
-                ],
-                note,
-                width,
-            )
+            spread(left, note, width)
         }
-        TreeLineKind::Unchanged => spread(
-            vec![
-                guides,
-                Span::styled(
-                    name,
-                    Style::new().fg(theme.dim).add_modifier(Modifier::ITALIC),
-                ),
-            ],
-            Vec::new(),
-            width,
-        ),
-        TreeLineKind::File { change: None } => spread(
-            vec![guides, Span::styled(name, Style::new().fg(theme.dim))],
-            Vec::new(),
-            width,
-        ),
-        TreeLineKind::File { change: Some(kind) } => {
+        TreeLineKind::Unchanged => {
+            let count = name.split(' ').next().unwrap_or_default();
+            left.push(Span::styled(format!("  · {count} unchanged"), dim));
+            spread(left, Vec::new(), width)
+        }
+        TreeLineKind::File { change } => {
+            left.push(Span::raw("  "));
+            if look.icons {
+                let (icon, tone) = file_icon(&name);
+                left.push(Span::styled(
+                    format!("{icon} "),
+                    Style::new().fg(theme.tone(tone)),
+                ));
+            }
+            let Some(kind) = change else {
+                left.push(Span::styled(name, dim));
+                return spread(left, Vec::new(), width);
+            };
             let color = theme.change(kind);
-            let mut marked = Style::new().fg(color).add_modifier(Modifier::BOLD);
+            let mut marked = Style::new().fg(color);
             if kind == ChangeKind::Deleted {
                 marked = marked.add_modifier(Modifier::CROSSED_OUT);
             }
-            let badge = Style::new()
-                .fg(theme.on_color)
-                .bg(color)
-                .add_modifier(Modifier::BOLD);
-            spread(
-                vec![guides, Span::styled(name, marked)],
-                vec![Span::styled(format!(" {} ", letter(kind)), badge)],
-                width,
-            )
+            left.push(Span::styled(name, marked));
+
+            let mut right = Vec::new();
+            // The name comes first: the counts show only while it fits whole.
+            let name_width: usize = left.iter().map(Span::width).sum();
+            let counts = look.lines.filter(|(added, deleted)| {
+                let digits = |lines: &u32| match lines {
+                    0 => 0,
+                    _ => lines.to_string().len() + 2,
+                };
+                name_width + digits(added) + digits(deleted) + 4 <= width
+            });
+            if let Some((added, deleted)) = counts {
+                if added > 0 {
+                    right.push(Span::styled(
+                        format!("+{added} "),
+                        Style::new().fg(theme.added),
+                    ));
+                }
+                if deleted > 0 {
+                    right.push(Span::styled(
+                        format!("-{deleted} "),
+                        Style::new().fg(theme.deleted),
+                    ));
+                }
+            }
+            right.push(Span::styled(
+                format!(" {} ", letter(kind)),
+                Style::new().fg(color).add_modifier(Modifier::BOLD),
+            ));
+            spread(left, right, width)
         }
     }
 }
@@ -521,5 +634,142 @@ mod tests {
                 "  └ 2 unchanged files"
             ]
         );
+    }
+
+    #[test]
+    fn folders_that_only_hold_another_folder_share_one_row() {
+        let files =
+            ["backend/app/api/mcp.py", "backend/app/main.py", "README.md"].map(PathBuf::from);
+        let changes = [FileChange {
+            path: PathBuf::from("backend/app/api/mcp.py"),
+            kind: ChangeKind::Modified,
+            added_lines: 30,
+            deleted_lines: 11,
+        }];
+
+        let lines = tree_lines(&project_tree(&files, &changes), false, &Folds::default());
+
+        assert_eq!(
+            drawn(&lines),
+            [
+                "├ backend/app/",
+                "│ ├ api/",
+                "│ │ └ mcp.py",
+                "│ └ main.py",
+                "└ README.md",
+            ]
+        );
+        // The row stands for the innermost folder: that is the one a key or
+        // a click opens and closes.
+        assert_eq!(lines[0].path, PathBuf::from("backend/app"));
+        assert_eq!(
+            lines[0].kind,
+            TreeLineKind::Directory {
+                expanded: true,
+                changed: 1
+            }
+        );
+    }
+
+    fn text(line: &Line) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    fn line(guides: &str, name: &str, kind: TreeLineKind) -> TreeLine {
+        TreeLine {
+            guides: guides.to_owned(),
+            name: name.to_owned(),
+            path: PathBuf::from(name),
+            kind,
+        }
+    }
+
+    #[test]
+    fn row_shows_rules_per_level_the_change_and_its_line_counts() {
+        let theme = Theme::default();
+        let modified = TreeLineKind::File {
+            change: Some(ChangeKind::Modified),
+        };
+        let folder = TreeLineKind::Directory {
+            expanded: true,
+            changed: 4,
+        };
+        let look = Look {
+            lines: Some((12, 4)),
+            ..Look::default()
+        };
+
+        let cases = [
+            (
+                line("├ ", "src/", folder),
+                Look::default(),
+                " ▾ src/               4 ",
+            ),
+            (
+                line("│ └ ", "main.rs", modified),
+                look,
+                " │   main.rs  +12 -4  M ",
+            ),
+            (
+                line("│ └ ", "main.rs", modified),
+                Look {
+                    lines: Some((0, 7)),
+                    under_cursor: true,
+                    ..Look::default()
+                },
+                "▎│   main.rs      -7  M ",
+            ),
+            (
+                line("│ └ ", "a_rather_long_name.rs", modified),
+                look,
+                " │   a_rather_long_…  M ",
+            ),
+            (
+                line("│ └ ", "3 unchanged files", TreeLineKind::Unchanged),
+                Look::default(),
+                " │   · 3 unchanged      ",
+            ),
+            (
+                line("└ ", "LICENSE", TreeLineKind::File { change: None }),
+                Look::default(),
+                "   LICENSE              ",
+            ),
+        ];
+
+        for (line, look, expected) in cases {
+            assert_eq!(text(&tree_line(&line, look, 24, &theme)), expected);
+        }
+    }
+
+    #[test]
+    fn icons_show_the_folder_state_and_the_file_type() {
+        let theme = Theme::default();
+        let look = Look {
+            icons: true,
+            ..Look::default()
+        };
+        let folder = |expanded| TreeLineKind::Directory {
+            expanded,
+            changed: 0,
+        };
+        let file = TreeLineKind::File { change: None };
+
+        let cases = [
+            (line("├ ", "src/", folder(true)), " ▾ \u{f07c} src/"),
+            (line("├ ", "docs/", folder(false)), " ▸ \u{f07b} docs/"),
+            (line("├ ", "tools.py", file), "   \u{e606} tools.py"),
+            (line("├ ", "Cargo.TOML", file), "   \u{e6b2} Cargo.TOML"),
+            (line("├ ", "LICENSE", file), "   \u{e64e} LICENSE"),
+        ];
+
+        for (line, expected) in cases {
+            assert_eq!(
+                text(&tree_line(&line, look, 30, &theme)).trim_end(),
+                expected
+            );
+        }
     }
 }

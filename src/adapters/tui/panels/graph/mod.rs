@@ -10,7 +10,9 @@ use super::{Panel, bordered_after, change_counts, draw_rows, fit, rows_area, sho
 use crate::adapters::tui::layout::Side;
 use crate::adapters::tui::theme::Theme;
 use crate::app::{LabelKind, Snapshot, age};
-use crate::graph::Lane;
+use crate::graph::{Lane, Row};
+
+pub use cells::Nodes;
 
 /// The label column takes a quarter of the panel, within these bounds.
 const MIN_LABELS_WIDTH: usize = 12;
@@ -36,6 +38,7 @@ pub struct View<'a> {
     pub buttons: [Button; 2],
     /// The search, which takes the bottom line while there is one.
     pub search: Option<SearchLine<'a>>,
+    pub nodes: Nodes,
 }
 
 /// A button on the top border of the graph, at the end next to the column
@@ -104,7 +107,8 @@ pub fn render(
 
     let dim = Style::new().fg(theme.dim);
     let width = usize::from(inner.width);
-    let graph_width = (snapshot.lane_count() * 2).clamp(2, MAX_GRAPH_WIDTH);
+    // Never narrower than its heading, which would be cut short otherwise.
+    let graph_width = (snapshot.lane_count() * 2).clamp("GRAPH".len(), MAX_GRAPH_WIDTH);
     let labels_width = (width / 4).clamp(MIN_LABELS_WIDTH, MAX_LABELS_WIDTH);
     let fixed = labels_width + graph_width + AUTHOR_WIDTH + AGE_WIDTH + HASH_WIDTH + 6;
     let summary_width = width.saturating_sub(fixed);
@@ -136,10 +140,8 @@ pub fn render(
             let selected = row == view.selected;
             let widths = (labels_width, graph_width, summary_width);
             match snapshot.commit_at(row) {
-                Some(position) => {
-                    commit_line(snapshot, position, selected, view.now, widths, theme)
-                }
-                None => working_line(snapshot, selected, widths, theme),
+                Some(position) => commit_line(snapshot, position, selected, view, widths, theme),
+                None => working_line(snapshot, selected, view.nodes, widths, theme),
             }
         },
     );
@@ -180,6 +182,7 @@ pub fn render(
 fn working_line<'a>(
     snapshot: &Snapshot,
     selected: bool,
+    nodes: Nodes,
     (labels_width, graph_width, summary_width): (usize, usize, usize),
     theme: &Theme,
 ) -> Line<'a> {
@@ -194,7 +197,19 @@ fn working_line<'a>(
     let text_width = summary_width + AUTHOR_WIDTH + AGE_WIDTH + HASH_WIDTH + 3;
     let text = format!("// WIP · {}", change_counts(&snapshot.working));
 
-    let node = format!("{}○", " ".repeat(lane.0 * 2));
+    let ring = cells::cells(
+        &Row {
+            lane,
+            ..Row::default()
+        },
+        cells::Node {
+            hollow: true,
+            above: false,
+            below: working_tree_is_linked(snapshot),
+            nodes,
+        },
+    );
+    let node: String = ring.iter().map(|cell| cell.symbol).collect();
     Line::from(vec![
         Span::raw(" ".repeat(labels_width + 1)),
         Span::styled(
@@ -208,14 +223,35 @@ fn working_line<'a>(
     ])
 }
 
+/// True when the working tree row sits right above the checked-out commit,
+/// the only case where a line between the two crosses nothing else.
+fn working_tree_is_linked(snapshot: &Snapshot) -> bool {
+    snapshot.working_row().is_some()
+        && snapshot.head.as_ref().and_then(|h| snapshot.index_of(h)) == Some(0)
+}
+
+/// True when the lane of the commit at `position` is open on the row above
+/// it, so its node continues a line instead of starting one.
+fn lane_comes_from_above(snapshot: &Snapshot, position: usize) -> bool {
+    let lane = snapshot.rows[position].lane;
+    let Some(previous) = position.checked_sub(1) else {
+        return working_tree_is_linked(snapshot);
+    };
+    let above = &snapshot.rows[previous];
+    (above.lane == lane && !snapshot.commits[previous].parents.is_empty())
+        || above.passing.contains(&lane)
+        || above.forking.contains(&lane)
+}
+
 fn commit_line<'a>(
     snapshot: &Snapshot,
     position: usize,
     selected: bool,
-    now: i64,
+    view: View,
     (labels_width, graph_width, summary_width): (usize, usize, usize),
     theme: &Theme,
 ) -> Line<'a> {
+    let now = view.now;
     let commit = &snapshot.commits[position];
     let row = &snapshot.rows[position];
     let lane_color = theme.lane(row.lane);
@@ -251,7 +287,13 @@ fn commit_line<'a>(
     }
     spans.push(Span::raw(" "));
 
-    let mut drawn = cells::cells(row, commit.is_merge());
+    let node = cells::Node {
+        hollow: commit.is_merge(),
+        above: lane_comes_from_above(snapshot, position),
+        below: !commit.parents.is_empty(),
+        nodes: view.nodes,
+    };
+    let mut drawn = cells::cells(row, node);
     drawn.truncate(graph_width);
     let blank = graph_width - drawn.len();
     spans.extend(drawn.into_iter().map(|cell| {

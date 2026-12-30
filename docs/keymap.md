@@ -10,8 +10,8 @@ Keys that work today. The source of truth is `src/adapters/tui/keymap.rs`.
 | `G`, `End` | Go to the last row; in the graph, load the whole history first |
 | `Ctrl+D`, `PageDown` | Move one page down |
 | `Ctrl+U`, `PageUp` | Move one page up |
-| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it. On an `N unchanged files` row: list those files. On a changed file: open its diff |
-| `Space` | Open or close the folder under the cursor of the Explorer; on an `N unchanged files` row, list those files |
+| `Enter` | On a branch or a version: select its commit in the graph. On a folder: open or close it. On an `· N unchanged` row: list those files. On a changed file: open its diff |
+| `Space` | Open or close the folder under the cursor of the Explorer; on an `· N unchanged` row, list those files |
 | `l`, `Right` | Open the folder under the cursor of the Explorer |
 | `h`, `Left` | Close the folder under the cursor of the Explorer |
 | `0` | Focus Graph |
@@ -164,10 +164,17 @@ A folder starts open when it holds a file the selected commit changed, and
 closed otherwise. `Enter`, `Space` or a click flips the folder under the
 cursor; `l` opens it and `h` closes it.
 
+A folder that holds nothing but another folder shares its row with it, as in
+`backend/app/`. The row stands for the innermost folder: that is the one the
+keys open and close.
+
+Each changed file shows the lines the commit added and deleted, and the letter
+of its change. In kitty and ghostty, folders and files also carry an icon.
+
 When the whole tree does not fit, the unchanged files of each folder are
-folded into one `N unchanged files` row. A folder opened by hand is the
+folded into one `· N unchanged` row. A folder opened by hand is the
 exception: it lists every file it holds. `Enter`, `Space` or a click on an
-`N unchanged files` row lists those files, and counts as opening their folder
+`· N unchanged` row lists those files, and counts as opening their folder
 by hand.
 
 What is opened or closed by hand is remembered per project until gitfork
@@ -201,7 +208,7 @@ the column comes back as wide as it was.
 | Click a row of a list | Move the cursor of that panel to it |
 | Click a folder in the Explorer | Open or close it |
 | Click a changed file, in Files changed or in the Explorer | Open its diff |
-| Click an `N unchanged files` row | List those files |
+| Click an `· N unchanged` row | List those files |
 | Wheel over the graph | Move the selected row three at a time |
 | Wheel over a list | Scroll it three rows; the cursor follows only to stay in view |
 

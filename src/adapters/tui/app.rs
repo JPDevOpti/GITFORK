@@ -126,6 +126,9 @@ pub struct App<W: Workspace> {
     focus: Panel,
     running: bool,
     theme: Theme,
+    nodes: graph::Nodes,
+    /// Folder and file type icons in the Explorer.
+    icons: bool,
 }
 
 impl<W: Workspace> App<W> {
@@ -167,10 +170,25 @@ impl<W: Workspace> App<W> {
             focus: Panel::Graph,
             running: true,
             theme: Theme::default(),
+            nodes: graph::Nodes::default(),
+            icons: false,
         };
         app.reset_cursors();
         app.refresh();
         Ok(app)
+    }
+
+    /// Draws with the symbols a terminal provides beyond the common fonts:
+    /// commit nodes joined to the line of their lane, and folder and file
+    /// type icons. Elsewhere they would show as missing glyphs.
+    pub fn with_terminal_symbols(mut self, available: bool) -> Self {
+        self.nodes = if available {
+            graph::Nodes::Linked
+        } else {
+            graph::Nodes::Plain
+        };
+        self.icons = available;
+        self
     }
 
     /// The panel sizes as the user left them, to remember for next time.
@@ -1058,6 +1076,7 @@ impl<W: Workspace> App<W> {
             .as_ref()
             .map_or_else(String::new, |search| search.status(self.selected));
         let view = graph::View {
+            nodes: self.nodes,
             selected: self.selected,
             scroll: self.scroll,
             now: self.now,
@@ -1132,6 +1151,7 @@ impl<W: Workspace> App<W> {
                 &self.tree,
                 commit,
                 cursors.explorer,
+                self.icons,
                 &theme,
             );
         }
@@ -1694,7 +1714,7 @@ mod tests {
         let terminal = draw(&mut app);
 
         assert_hidden(&terminal, "[5] Explorer");
-        assert_hidden(&terminal, "1 changed in d2");
+        assert_hidden(&terminal, "1 changed · d2");
         assert!(app.regions().explorer.is_empty());
         let graph = app.regions().graph;
         assert_eq!(graph.right(), 140);
@@ -2023,14 +2043,14 @@ mod tests {
         let mut app = app_of(many_files());
         app.update(Action::Focus(Panel::Explorer));
         let terminal = draw(&mut app);
-        assert!(is_highlighted(&terminal, "├ file-00.txt"));
+        assert!(is_highlighted(&terminal, "  file-00.txt"));
         assert_hidden(&terminal, " more");
 
         app.update(Action::SelectLast);
         let terminal = draw(&mut app);
-        assert!(is_highlighted(&terminal, "└ file-59.txt"));
-        assert_hidden(&terminal, "├ file-00.txt");
-        assert_shown(&terminal, "60 changed in d2");
+        assert!(is_highlighted(&terminal, "  file-59.txt"));
+        assert_hidden(&terminal, "  file-00.txt");
+        assert_shown(&terminal, "60 changed · d2");
     }
 
     /// The bottom border of the panel drawn in `area`, as text.
@@ -2129,7 +2149,7 @@ mod tests {
         assert!(is_highlighted(&terminal, "● * develop"));
         assert!(is_highlighted(&terminal, "* unreleased"));
         assert!(!is_highlighted(&terminal, "M lane.rs"));
-        assert!(!is_highlighted(&terminal, "├ ▸ docs/"));
+        assert!(!is_highlighted(&terminal, "▸ docs/"));
 
         app.update(Action::Focus(Panel::Files));
         assert!(is_highlighted(&draw(&mut app), "M lane.rs"));
@@ -2171,14 +2191,14 @@ mod tests {
         let terminal = draw(&mut app);
 
         // In Files changed the click goes below its only file, which a
-        // click would open.
+        // click would open: two rows under the title on its border.
         for (text, below, panel) in [
             ("branch  develop", 0, Panel::Status),
             ("REMOTE", 0, Panel::Branches),
             ("+2 since v0.2.0", 0, Panel::Versions),
-            ("+4 -1", 1, Panel::Files),
+            ("[4] Files", 2, Panel::Files),
             ("MESSAGE", 0, Panel::Graph),
-            ("1 changed in d2", 0, Panel::Explorer),
+            ("1 changed · d2", 0, Panel::Explorer),
         ] {
             let at = find(&terminal, text).unwrap();
             left_click(&mut app, at.x, at.y + below);
@@ -2234,10 +2254,10 @@ mod tests {
         let drawn = draw(&mut app);
         assert!(is_highlighted_in(&drawn, app.regions().versions, "v0.1.0"));
 
-        let file = find(&terminal, "│ └ main.rs").unwrap();
+        let file = find(&terminal, "│   main.rs").unwrap();
         left_click(&mut app, file.x, file.y);
         assert_eq!(app.focus(), Panel::Explorer);
-        assert!(is_highlighted(&draw(&mut app), "│ └ main.rs"));
+        assert!(is_highlighted(&draw(&mut app), "│   main.rs"));
         assert_eq!(app.selected(), 0);
     }
 
@@ -2311,7 +2331,7 @@ mod tests {
         let terminal = draw(&mut app);
 
         assert!(!app.is_showing_diff());
-        assert!(is_highlighted(&terminal, "└ README.md"));
+        assert!(is_highlighted(&terminal, "  README.md"));
         assert_eq!(app.selected(), 0);
         assert!(app.is_running());
         assert_shown(&terminal, "[4] Files changed · d2");
@@ -2420,7 +2440,7 @@ index 1111111..2222222 100644
                 app.update(Action::Confirm);
             },
             |app| {
-                let file = find(&draw(app), "│ │ └ lane.rs").unwrap();
+                let file = find(&draw(app), "│ │   lane.rs").unwrap();
                 left_click(app, file.x, file.y);
             },
             |app| {
@@ -2713,7 +2733,7 @@ index 1111111..2222222 100644
     #[test]
     fn clicks_and_the_wheel_stay_on_the_list_of_projects_while_it_is_open() {
         let mut app = app();
-        let explorer = find(&draw(&mut app), "│ └ main.rs").unwrap();
+        let explorer = find(&draw(&mut app), "│   main.rs").unwrap();
         app.update(Action::OpenProjects);
         draw(&mut app);
 
@@ -2724,7 +2744,7 @@ index 1111111..2222222 100644
         assert_eq!(app.focus(), Panel::Graph);
         assert_eq!(app.selected(), 0);
         app.update(Action::Focus(Panel::Explorer));
-        assert!(is_highlighted(&draw(&mut app), "├ ▸ docs/"));
+        assert!(is_highlighted(&draw(&mut app), "▸ docs/"));
     }
 
     /// The sample repository with the same files at `d1` as at `d2`, where
@@ -2758,17 +2778,17 @@ index 1111111..2222222 100644
 
         app.update(Action::Confirm);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "├ ▾ docs/");
-        assert_shown(&terminal, "│ └ guide.md");
-        assert!(is_highlighted(&terminal, "├ ▾ docs/"));
+        assert_shown(&terminal, "▾ docs/");
+        assert_shown(&terminal, "│   guide.md");
+        assert!(is_highlighted(&terminal, "▾ docs/"));
 
         app.update(Action::ToggleFolder);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "├ ▸ docs/");
+        assert_shown(&terminal, "▸ docs/");
         assert_hidden(&terminal, "guide.md");
 
         app.update(Action::ToggleFolder);
-        assert_shown(&draw(&mut app), "│ └ guide.md");
+        assert_shown(&draw(&mut app), "│   guide.md");
     }
 
     #[test]
@@ -2778,7 +2798,7 @@ index 1111111..2222222 100644
 
         app.update(Action::OpenFolder);
         app.update(Action::OpenFolder);
-        assert_shown(&draw(&mut app), "│ └ guide.md");
+        assert_shown(&draw(&mut app), "│   guide.md");
 
         app.update(Action::CloseFolder);
         app.update(Action::CloseFolder);
@@ -2789,9 +2809,9 @@ index 1111111..2222222 100644
         app.update(Action::SelectNext);
         app.update(Action::CloseFolder);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "├ ▸ src/");
+        assert_shown(&terminal, "▸ src/");
         assert_hidden(&terminal, "lane.rs  ");
-        assert!(is_highlighted(&terminal, "├ ▸ src/"));
+        assert!(is_highlighted(&terminal, "▸ src/"));
     }
 
     #[test]
@@ -2813,8 +2833,8 @@ index 1111111..2222222 100644
         app.update(Action::ToggleFolder);
         app.update(Action::CloseFolder);
         let terminal = draw(&mut app);
-        assert!(is_highlighted(&terminal, "└ README.md"));
-        assert_shown(&terminal, "│ │ └ lane.rs");
+        assert!(is_highlighted(&terminal, "  README.md"));
+        assert_shown(&terminal, "│ │   lane.rs");
     }
 
     #[test]
@@ -2825,13 +2845,13 @@ index 1111111..2222222 100644
         left_click(&mut app, folder.x, folder.y);
         let terminal = draw(&mut app);
         assert_eq!(app.focus(), Panel::Explorer);
-        assert_shown(&terminal, "│ └ guide.md");
+        assert_shown(&terminal, "│   guide.md");
 
         let file = find(&terminal, "guide.md").unwrap();
         left_click(&mut app, file.x, file.y);
         let terminal = draw(&mut app);
-        assert!(is_highlighted(&terminal, "│ └ guide.md"));
-        assert_shown(&terminal, "├ ▾ docs/");
+        assert!(is_highlighted(&terminal, "│   guide.md"));
+        assert_shown(&terminal, "▾ docs/");
 
         left_click(&mut app, folder.x, folder.y);
         assert_hidden(&draw(&mut app), "guide.md");
@@ -2849,14 +2869,14 @@ index 1111111..2222222 100644
 
         go_to_commit(&mut app, 1);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "0 changed in d1");
-        assert_shown(&terminal, "│ └ guide.md");
-        assert_shown(&terminal, "├ ▸ src/");
+        assert_shown(&terminal, "0 changed · d1");
+        assert_shown(&terminal, "│   guide.md");
+        assert_shown(&terminal, "▸ src/");
 
         go_to_commit(&mut app, 0);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "│ └ guide.md");
-        assert_shown(&terminal, "├ ▸ src/");
+        assert_shown(&terminal, "│   guide.md");
+        assert_shown(&terminal, "▸ src/");
         assert_hidden(&terminal, "lane.rs  ");
     }
 
@@ -2878,7 +2898,7 @@ index 1111111..2222222 100644
 
         let terminal = draw(&mut app);
         assert_shown(&terminal, "/work/gitfork");
-        assert_shown(&terminal, "│ └ guide.md");
+        assert_shown(&terminal, "│   guide.md");
     }
 
     #[test]
@@ -2886,14 +2906,14 @@ index 1111111..2222222 100644
         let mut app = app_of(same_tree_in_two_commits());
         app.update(Action::Focus(Panel::Explorer));
         app.update(Action::SelectLast);
-        assert!(is_highlighted(&draw(&mut app), "└ README.md"));
+        assert!(is_highlighted(&draw(&mut app), "  README.md"));
 
         // `d1` changed nothing, so `src/` closes and the file moves up.
         go_to_commit(&mut app, 1);
         let terminal = draw(&mut app);
 
-        assert_shown(&terminal, "├ ▸ src/");
-        assert!(is_highlighted(&terminal, "└ README.md"));
+        assert_shown(&terminal, "▸ src/");
+        assert!(is_highlighted(&terminal, "  README.md"));
     }
 
     #[test]
@@ -2907,21 +2927,21 @@ index 1111111..2222222 100644
         let mut app = app_of(repository);
         app.update(Action::Focus(Panel::Explorer));
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "├ ▸ lib/");
-        assert_shown(&terminal, "  └ b.rs");
+        assert_shown(&terminal, "▸ lib/");
+        assert_shown(&terminal, "│   b.rs");
 
         // Fifty more rows do not fit, so the tree folds the unchanged files
         // of `src/`, but not those of the folder opened by hand.
         app.update(Action::OpenFolder);
         let terminal = draw(&mut app);
-        assert!(is_highlighted(&terminal, "├ ▾ lib/"));
-        assert_shown(&terminal, "│ ├ f00.rs");
+        assert!(is_highlighted(&terminal, "▾ lib/"));
+        assert_shown(&terminal, "│   f00.rs");
         assert_hidden(&terminal, " unchanged file");
 
         app.update(Action::SelectLast);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "│ └ f49.rs");
-        assert_shown(&terminal, "└ 2 unchanged files");
+        assert_shown(&terminal, "│   f49.rs");
+        assert_shown(&terminal, "  · 2 unchanged");
         assert_hidden(&terminal, "b.rs");
     }
 
@@ -2951,20 +2971,20 @@ index 1111111..2222222 100644
             app.update(Action::Focus(Panel::Explorer));
             app.update(Action::SelectLast);
             let terminal = draw(&mut app);
-            assert!(is_highlighted(&terminal, "└ 61 unchanged files"));
-            assert_shown(&terminal, "│ └ 41 unchanged files");
+            assert!(is_highlighted(&terminal, "  · 61 unchanged"));
+            assert_shown(&terminal, "│   · 41 unchanged");
             assert_hidden(&terminal, "note-00.txt");
-            let row = find(&terminal, "└ 61 unchanged files").unwrap();
+            let row = find(&terminal, "  · 61 unchanged").unwrap();
 
             open(&mut app, row);
             let terminal = draw(&mut app);
 
             // The first of the files takes the place of the row.
-            assert!(is_highlighted(&terminal, "├ README.md"));
-            assert_shown(&terminal, "├ note-00.txt");
+            assert!(is_highlighted(&terminal, "  README.md"));
+            assert_shown(&terminal, "  note-00.txt");
             assert_hidden(&terminal, "61 unchanged files");
             // The files of `src/` were not asked for.
-            assert_shown(&terminal, "│ └ 41 unchanged files");
+            assert_shown(&terminal, "│   · 41 unchanged");
         }
     }
 
@@ -2976,24 +2996,24 @@ index 1111111..2222222 100644
         for _ in 0..4 {
             app.update(Action::SelectNext);
         }
-        assert!(is_highlighted(&draw(&mut app), "│ └ 41 unchanged files"));
+        assert!(is_highlighted(&draw(&mut app), "│   · 41 unchanged"));
 
         app.update(Action::Confirm);
-        assert!(is_highlighted(&draw(&mut app), "│ ├ main.rs"));
+        assert!(is_highlighted(&draw(&mut app), "│   main.rs"));
 
         // `d1` changed nothing: `src/` would close, but it was opened by hand.
         go_to_commit(&mut app, 1);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "0 changed in d1");
-        assert_shown(&terminal, "│ ├ part-00.rs");
-        assert_shown(&terminal, "├ ▾ src/");
+        assert_shown(&terminal, "0 changed · d1");
+        assert_shown(&terminal, "│   part-00.rs");
+        assert_shown(&terminal, "▾ src/");
 
         // Closing the folder by hand is still possible afterwards.
         app.update(Action::SelectFirst);
         app.update(Action::SelectNext);
         app.update(Action::CloseFolder);
         let terminal = draw(&mut app);
-        assert_shown(&terminal, "├ ▸ src/");
+        assert_shown(&terminal, "▸ src/");
         assert_hidden(&terminal, "part-00.rs");
     }
 
@@ -3006,7 +3026,7 @@ index 1111111..2222222 100644
         app.update(Action::OpenFolder);
         app.update(Action::CloseFolder);
 
-        assert!(is_highlighted(&draw(&mut app), "└ 61 unchanged files"));
+        assert!(is_highlighted(&draw(&mut app), "  · 61 unchanged"));
     }
 
     fn change(path: &str, kind: ChangeKind, added: u32, deleted: u32) -> FileChange {
@@ -3175,17 +3195,17 @@ index 1111111..2222222 100644
         assert_shown(&terminal, "+0 -0");
 
         // The tree is the one of the checked-out commit plus what is new.
-        assert_shown(&terminal, "4 changed in WIP");
-        assert_shown(&terminal, "├ ▸ docs/");
-        assert_shown(&terminal, "├ ▾ src/");
-        assert_shown(&terminal, "│ └ main.rs");
+        assert_shown(&terminal, "4 changed · WIP");
+        assert_shown(&terminal, "▸ docs/");
+        assert_shown(&terminal, "▾ src/");
+        assert_shown(&terminal, "│   main.rs");
         let explorer = app.regions().explorer;
         let untracked = rows(&terminal)
             .into_iter()
-            .find(|row| row.contains("└ notes.txt"))
+            .find(|row| row.contains("  notes.txt"))
             .unwrap();
         assert!(untracked.trim_end().ends_with(" ? │"), "{untracked}");
-        assert!(find(&terminal, "└ notes.txt").unwrap().x > explorer.x);
+        assert!(find(&terminal, "  notes.txt").unwrap().x > explorer.x);
     }
 
     #[test]
@@ -3200,7 +3220,7 @@ index 1111111..2222222 100644
         let terminal = draw(&mut app);
 
         assert_shown(&terminal, "[4] Files changed · d2");
-        assert_shown(&terminal, "1 changed in d2");
+        assert_shown(&terminal, "1 changed · d2");
         assert_hidden(&terminal, "notes.txt");
     }
 
@@ -3248,7 +3268,7 @@ index 1111111..2222222 100644
         assert_eq!(app.selected(), 0);
         assert_shown(&terminal, "// WIP · 4 modified · 1 untracked");
         assert_shown(&terminal, "M Cargo.toml");
-        assert_shown(&terminal, "5 changed in WIP");
+        assert_shown(&terminal, "5 changed · WIP");
         assert!(is_highlighted(&terminal, "? notes.txt"), "the cursor moved");
     }
 
@@ -3385,7 +3405,7 @@ index 1111111..2222222 100644
         assert_shown(&terminal, "no commits yet");
         assert_shown(&terminal, "changes 1 added");
         assert_shown(&terminal, "A README.md");
-        assert_shown(&terminal, "1 changed in WIP");
+        assert_shown(&terminal, "1 changed · WIP");
     }
 
     #[test]
@@ -4532,14 +4552,14 @@ index 1111111..2222222 100644
 
         for text in [
             "gitfork/",
-            "1 changed in d2",
-            "├ ▸ docs/",
-            "├ ▾ src/",
-            "│ ├ ▾ graph/",
-            "│ │ └ lane.rs",
+            "1 changed · d2",
+            "▸ docs/",
+            "▾ src/",
+            "│ ▾ graph/",
+            "│ │   lane.rs",
             " M ",
-            "│ └ main.rs",
-            "└ README.md",
+            "│   main.rs",
+            "  README.md",
         ] {
             assert_shown(&terminal, text);
         }
@@ -4555,7 +4575,7 @@ index 1111111..2222222 100644
 
         assert_shown(&terminal, "[4] Files changed · d1");
         assert_shown(&terminal, "no file changes");
-        assert_shown(&terminal, "0 changed in d1");
+        assert_shown(&terminal, "0 changed · d1");
     }
 
     #[test]
